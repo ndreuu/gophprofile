@@ -68,10 +68,17 @@ func run() error {
 	if serviceName == "" {
 		serviceName = "gophprofile-server"
 	}
-	telemetry, err := observability.New(ctx, observability.Options{ServiceName: serviceName, Environment: cfg.Environment, OTLPEndpoint: cfg.OTLPEndpoint, SampleRatio: cfg.TraceSampleRatio, LogLevel: cfg.LogLevel})
+	telemetry, err := observability.New(ctx, observability.Options{
+		ServiceName:  serviceName,
+		Environment:  cfg.Environment,
+		OTLPEndpoint: cfg.OTLPEndpoint,
+		SampleRatio:  cfg.TraceSampleRatio,
+		LogLevel:     cfg.LogLevel,
+	})
 	if err != nil {
 		return err
 	}
+	telemetry.RegisterGlobals()
 	logger := telemetry.Logger
 	slog.SetDefault(logger)
 	defer func() {
@@ -102,12 +109,25 @@ func run() error {
 			}
 		})
 	}
-	handler := httpapi.New(resources.Service, resources.Checks(), logger, httpapi.Options{AllowedOrigins: cfg.AllowedOrigins, RateLimitRequests: cfg.RateLimitRequests, RateLimitWindow: cfg.RateLimitWindow, Middleware: telemetry.Middleware, MetricsHandler: promhttp.HandlerFor(telemetry.Registry, promhttp.HandlerOpts{})})
-	server := &http.Server{Addr: cfg.HTTPAddr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10,
+	handler := httpapi.New(resources.Service, resources.Checks(), logger, httpapi.Options{
+		AllowedOrigins:    cfg.AllowedOrigins,
+		RateLimitRequests: cfg.RateLimitRequests,
+		RateLimitWindow:   cfg.RateLimitWindow,
+		Middleware:        telemetry.Middleware,
+		MetricsHandler:    promhttp.HandlerFor(telemetry.Registry, promhttp.HandlerOpts{}),
+	})
+	server := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-App-Mode", cfg.AppMode)
 			handler.ServeHTTP(w, r)
-		})}
+		}),
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("HTTP server listening", "address", cfg.HTTPAddr, "mode", cfg.AppMode)

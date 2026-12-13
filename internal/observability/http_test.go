@@ -75,11 +75,13 @@ func TestMiddlewareBoundsUnknownRoutesAndMethodsWhenWrappingRouter(t *testing.T)
 	if len(requests.Metric) != 2 {
 		t.Fatalf("unknown path cardinality = %v", requests)
 	}
+	counts := make(map[string]float64)
 	for _, metric := range requests.Metric {
 		labels := labelValues(metric)
-		if labels["route"] == "unmatched" && (labels["method"] != "OTHER" || metric.GetCounter().GetValue() != 2) {
-			t.Fatalf("unknown route labels = %v", metric)
-		}
+		counts[labels["method"]+" "+labels["route"]+" "+labels["status"]] = metric.GetCounter().GetValue()
+	}
+	if counts["OTHER unmatched 405"] != 2 || counts["GET /known/{id} 204"] != 1 {
+		t.Fatalf("route counts = %v", counts)
 	}
 	if len(exporter.GetSpans()) != 3 {
 		t.Fatalf("spans = %v", exporter.GetSpans())

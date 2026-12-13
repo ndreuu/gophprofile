@@ -40,10 +40,17 @@ func run(logger *slog.Logger) error {
 	if serviceName == "" {
 		serviceName = "gophprofile-worker"
 	}
-	telemetry, err := observability.New(ctx, observability.Options{ServiceName: serviceName, Environment: cfg.Environment, OTLPEndpoint: cfg.OTLPEndpoint, SampleRatio: cfg.TraceSampleRatio, LogLevel: cfg.LogLevel})
+	telemetry, err := observability.New(ctx, observability.Options{
+		ServiceName:  serviceName,
+		Environment:  cfg.Environment,
+		OTLPEndpoint: cfg.OTLPEndpoint,
+		SampleRatio:  cfg.TraceSampleRatio,
+		LogLevel:     cfg.LogLevel,
+	})
 	if err != nil {
 		return err
 	}
+	telemetry.RegisterGlobals()
 	logger = telemetry.Logger
 	slog.SetDefault(logger)
 	defer func() {

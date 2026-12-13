@@ -76,6 +76,7 @@ func TestShutdownFlushesOTLPHTTPWithResourceAndTraceCorrelation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	telemetry.RegisterGlobals()
 	_, span := otel.Tracer("test").Start(context.Background(), "upload")
 	spanContext := span.SpanContext()
 	span.End()
@@ -110,11 +111,17 @@ func TestShutdownFlushesOTLPHTTPWithResourceAndTraceCorrelation(t *testing.T) {
 
 func TestSamplingHonorsRatioAndRemoteParent(t *testing.T) {
 	restoreGlobals(t)
+	provider := otel.GetTracerProvider()
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
 	telemetry, err := New(context.Background(), Options{SampleRatio: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = telemetry.Shutdown(context.Background()) }()
+	if otel.GetTracerProvider() != provider || len(otel.GetTextMapPropagator().Fields()) != 0 {
+		t.Fatal("New changed global OpenTelemetry configuration")
+	}
+	telemetry.RegisterGlobals()
 	_, root := otel.Tracer("test").Start(context.Background(), "not-sampled")
 	if root.SpanContext().IsSampled() || !root.SpanContext().IsValid() {
 		t.Fatal("zero-ratio root should carry valid unsampled trace context")

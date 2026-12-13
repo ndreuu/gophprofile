@@ -1,7 +1,7 @@
 package observability
 
 import (
-	"context"
+	"cmp"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -17,6 +17,7 @@ import (
 )
 
 func (t *Telemetry) Middleware(next http.Handler) http.Handler {
+	routes, wrapsRouter := next.(chi.Routes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/metrics" || r.URL.Path == "/health" {
 			next.ServeHTTP(w, r)
@@ -25,17 +26,9 @@ func (t *Telemetry) Middleware(next http.Handler) http.Handler {
 		started := time.Now()
 		ctx := t.propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 		routeContext := chi.RouteContext(ctx)
-		if routeContext == nil {
-			routeContext = chi.NewRouteContext()
-			if routes, ok := next.(chi.Routes); ok {
-				routeContext.Routes = routes
-			}
-			ctx = context.WithValue(ctx, chi.RouteCtxKey, routeContext)
-		}
 		method := methodLabel(r.Method)
 		ctx, span := t.provider.Tracer("gophprofile/http").Start(ctx, method,
 			trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attribute.String("http.request.method", method)))
-		defer span.End()
 		wrapped := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		defer func() {
 			recovered := recover()
@@ -50,6 +43,12 @@ func (t *Telemetry) Middleware(next http.Handler) http.Handler {
 				status = http.StatusOK
 			}
 			route := routeContext.RoutePattern()
+			if routeContext == nil && wrapsRouter {
+				var match chi.Context
+				if routes.Match(&match, r.Method, cmp.Or(r.URL.RawPath, r.URL.Path, "/")) {
+					route = match.RoutePattern()
+				}
+			}
 			if route == "" {
 				route = "unmatched"
 			}

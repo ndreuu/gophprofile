@@ -30,8 +30,9 @@ type database interface {
 }
 
 type Repository struct {
-	pool    database
-	migrate func(context.Context) error
+	pool      database
+	poolStats func() *pgxpool.Stat
+	migrate   func(context.Context) error
 }
 
 var _ domain.Repository = (*Repository)(nil)
@@ -47,7 +48,8 @@ func New(ctx context.Context, dsn string) (*Repository, error) {
 		return nil, fmt.Errorf("connect PostgreSQL: %w", err)
 	}
 	return &Repository{
-		pool: pool,
+		pool:      pool,
+		poolStats: pool.Stat,
 		migrate: func(ctx context.Context) error {
 			db := stdlib.OpenDBFromPool(pool)
 			defer func() { _ = db.Close() }()
@@ -383,8 +385,8 @@ func (r *Repository) ObservabilityStats(ctx context.Context) (storageBytes int64
 	if err != nil {
 		return 0, 0, 0, 0, 0, fmt.Errorf("read observability statistics: %w", err)
 	}
-	if pool, ok := r.pool.(*pgxpool.Pool); ok {
-		stats := pool.Stat()
+	if r.poolStats != nil {
+		stats := r.poolStats()
 		acquired, idle, total = stats.AcquiredConns(), stats.IdleConns(), stats.TotalConns()
 	}
 	return storageBytes, queueDepth, acquired, idle, total, nil

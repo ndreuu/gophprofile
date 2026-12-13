@@ -15,6 +15,7 @@ type statsSource interface {
 func (r *Resources) ObserveMetrics(ctx context.Context, metrics *observability.Metrics, logger *slog.Logger) {
 	source, ok := r.Repository.(statsSource)
 	if !ok {
+		logger.WarnContext(ctx, "repository does not support infrastructure metrics")
 		return
 	}
 	ticker := time.NewTicker(5 * time.Second)

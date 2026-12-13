@@ -75,10 +75,19 @@ func New(ctx context.Context, options Options) (*Telemetry, error) {
 	propagator := propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})
 	registry, metrics := newMetrics()
 	logger := newLogger(os.Stdout, level).With("service", serviceName, "environment", environment)
-	telemetry := &Telemetry{Logger: logger, Registry: registry, Metrics: metrics, provider: provider, propagator: propagator}
-	otel.SetTracerProvider(provider)
-	otel.SetTextMapPropagator(propagator)
-	return telemetry, nil
+	return &Telemetry{
+		Logger:     logger,
+		Registry:   registry,
+		Metrics:    metrics,
+		provider:   provider,
+		propagator: propagator,
+	}, nil
+}
+
+// RegisterGlobals configures OpenTelemetry for process-wide instrumentation.
+func (t *Telemetry) RegisterGlobals() {
+	otel.SetTracerProvider(t.provider)
+	otel.SetTextMapPropagator(t.propagator)
 }
 
 func (t *Telemetry) Shutdown(ctx context.Context) error {

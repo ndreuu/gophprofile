@@ -28,6 +28,7 @@ func TestHTTPUploadOutboxWorkerTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	telemetry.RegisterGlobals()
 	t.Cleanup(func() { _ = telemetry.Shutdown(ctx) })
 	resources, err := Open(ctx, config.Config{AppMode: "demo"}, true, telemetry.Logger)
 	if err != nil {
