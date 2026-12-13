@@ -56,6 +56,7 @@ func New(service AvatarService, checks map[string]func(context.Context) error, l
 	r.Use(h.recover)
 	r.Use(h.cors)
 	r.Use(h.rateLimit)
+	r.Get("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.Get("/health", h.health)
 	if settings.MetricsHandler != nil {
 		r.Handle("/metrics", settings.MetricsHandler)

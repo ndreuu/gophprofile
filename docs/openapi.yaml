@@ -1,0 +1,293 @@
+openapi: 3.0.3
+info:
+  title: GophProfile API
+  version: 1.0.0
+  description: Управление аватарами и получение оригиналов и миниатюр.
+servers:
+  - url: /
+paths:
+  /api/v1/avatars:
+    post:
+      operationId: uploadAvatar
+      parameters:
+        - $ref: '#/components/parameters/UserIdentity'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: Один JPEG, PNG или WebP размером до 10 МиБ.
+      responses:
+        '201':
+          description: Аватар сохранён. Миниатюры обрабатываются асинхронно.
+          headers:
+            Location:
+              schema: {type: string}
+              description: Путь к метаданным аватара.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Avatar'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '413': {$ref: '#/components/responses/FileTooLarge'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/avatars/{avatarID}:
+    parameters:
+      - $ref: '#/components/parameters/AvatarID'
+    get:
+      operationId: downloadAvatar
+      parameters:
+        - $ref: '#/components/parameters/ImageSize'
+        - $ref: '#/components/parameters/ImageFormat'
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200': {$ref: '#/components/responses/Image'}
+        '304': {$ref: '#/components/responses/NotModified'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Processing'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: deleteAvatar
+      parameters:
+        - $ref: '#/components/parameters/UserIdentity'
+      responses:
+        '204':
+          description: Аватар удалён или уже был удалён владельцем.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/avatars/{avatarID}/metadata:
+    parameters:
+      - $ref: '#/components/parameters/AvatarID'
+    get:
+      operationId: getAvatarMetadata
+      responses:
+        '200':
+          description: Метаданные аватара и готовые миниатюры.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Avatar'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/users/{userID}/avatar:
+    parameters:
+      - $ref: '#/components/parameters/UserID'
+    get:
+      operationId: downloadCurrentAvatar
+      parameters:
+        - $ref: '#/components/parameters/ImageSize'
+        - $ref: '#/components/parameters/ImageFormat'
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200': {$ref: '#/components/responses/Image'}
+        '304': {$ref: '#/components/responses/NotModified'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Processing'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: deleteCurrentAvatar
+      parameters:
+        - $ref: '#/components/parameters/UserIdentity'
+      responses:
+        '204':
+          description: Текущий аватар удалён.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/users/{userID}/avatars:
+    parameters:
+      - $ref: '#/components/parameters/UserID'
+    get:
+      operationId: listAvatars
+      responses:
+        '200':
+          description: Список аватаров пользователя.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Avatar'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /health:
+    get:
+      operationId: readiness
+      responses:
+        '200': {$ref: '#/components/responses/Health'}
+        '503': {$ref: '#/components/responses/Health'}
+  /livez:
+    get:
+      operationId: liveness
+      responses:
+        '200':
+          description: HTTP-процесс отвечает.
+components:
+  parameters:
+    UserIdentity:
+      in: header
+      name: X-User-ID
+      required: true
+      description: Идентификатор пользователя. При внешнем доступе его выставляет доверенный шлюз после аутентификации.
+      schema:
+        $ref: '#/components/schemas/UserID'
+    UserID:
+      in: path
+      name: userID
+      required: true
+      schema:
+        $ref: '#/components/schemas/UserID'
+    AvatarID:
+      in: path
+      name: avatarID
+      required: true
+      schema: {type: string, format: uuid}
+    ImageSize:
+      in: query
+      name: size
+      schema: {type: string, enum: [original, 100x100, 300x300], default: original}
+    ImageFormat:
+      in: query
+      name: format
+      description: При отсутствии параметра сохраняется формат исходника или миниатюры.
+      schema: {type: string, enum: [jpeg, png, webp]}
+    IfNoneMatch:
+      in: header
+      name: If-None-Match
+      schema: {type: string}
+  schemas:
+    UserID:
+      type: string
+    Avatar:
+      type: object
+      required: [id, user_id, file_name, mime_type, size, dimensions, thumbnails, status, url, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        user_id: {$ref: '#/components/schemas/UserID'}
+        file_name: {type: string}
+        mime_type: {type: string, enum: [image/jpeg, image/png, image/webp]}
+        size: {type: integer, format: int64, description: Размер оригинала в байтах.}
+        dimensions:
+          type: object
+          required: [width, height]
+          properties:
+            width: {type: integer}
+            height: {type: integer}
+        thumbnails:
+          type: array
+          items:
+            type: object
+            required: [size, url]
+            properties:
+              size: {type: string, enum: [100x100, 300x300]}
+              url: {type: string}
+        status: {type: string, enum: [processing, completed, failed]}
+        url: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        details: {type: string}
+        max_size: {type: integer, format: int64}
+    ImageBytes:
+      type: string
+      format: binary
+  responses:
+    Image:
+      description: Изображение.
+      headers:
+        ETag:
+          schema: {type: string}
+        Cache-Control:
+          schema: {type: string}
+        Last-Modified:
+          schema: {type: string}
+      content:
+        image/jpeg:
+          schema: {$ref: '#/components/schemas/ImageBytes'}
+        image/png:
+          schema: {$ref: '#/components/schemas/ImageBytes'}
+        image/webp:
+          schema: {$ref: '#/components/schemas/ImageBytes'}
+    NotModified:
+      description: Изображение не изменилось.
+      headers:
+        ETag:
+          schema: {type: string}
+    BadRequest:
+      description: Некорректный запрос или неподдерживаемый формат.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    FileTooLarge:
+      description: Превышен допустимый размер файла.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Forbidden:
+      description: Пользователь не владеет аватаром.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: Аватар не найден.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Processing:
+      description: Миниатюра ещё обрабатывается.
+      headers:
+        Retry-After:
+          schema: {type: integer, example: 2}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    RateLimited:
+      description: Превышен лимит запросов.
+      headers:
+        Retry-After:
+          schema: {type: integer}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    InternalError:
+      description: Внутренняя ошибка.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Health:
+      description: Состояние доступности базы данных, S3 и Kafka.
+      content:
+        text/plain:
+          schema: {type: string, example: shutting down}
+        application/json:
+          schema:
+            type: object
+            required: [status, components]
+            properties:
+              status: {type: string, enum: [ok, unavailable]}
+              components:
+                type: object
+                additionalProperties: {type: string, enum: [ok, unavailable]}

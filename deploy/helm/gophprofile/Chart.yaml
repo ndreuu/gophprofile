@@ -1,0 +1,7 @@
+apiVersion: v2
+name: gophprofile
+description: GophProfile HTTP API, worker and optional local dependencies
+type: application
+version: 0.1.0
+appVersion: "sprint13"
+kubeVersion: ">=1.29.0-0"

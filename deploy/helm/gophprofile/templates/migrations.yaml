@@ -1,0 +1,52 @@
+{{- $name := include "gophprofile.name" . -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-migrate
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrations
+  annotations:
+    helm.sh/hook: {{ ternary "post-install,post-upgrade" "pre-install,pre-upgrade" .Values.infrastructure.enabled | quote }}
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 240
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "gophprofile.selector" . | nindent 8 }}
+        gophprofile.io/role: migration
+    spec:
+      restartPolicy: Never
+      {{- if .Values.infrastructure.enabled }}
+      serviceAccountName: {{ $name }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "gophprofile.podSecurity" . | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "gophprofile.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/app/server", "-migrate"]
+          securityContext:
+            {{- include "gophprofile.containerSecurity" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "gophprofile.secret" . }}
+                  key: DATABASE_URL

@@ -53,13 +53,15 @@ func Open(ctx context.Context, cfg config.Config, withConsumer bool, logger *slo
 		resources.Publisher = bus
 		resources.Consumer = bus
 	} else {
-		var repo *postgres.Repository
-		if err := retry(ctx, func() error { var err error; repo, err = postgres.New(ctx, cfg.DatabaseURL); return err }); err != nil {
+		repo, err := openRepository(ctx, cfg.DatabaseURL)
+		if err != nil {
 			return nil, fmt.Errorf("initialize metadata store: %w", err)
 		}
-		if err := repo.Migrate(ctx); err != nil {
-			repo.Close()
-			return nil, err
+		if !cfg.SkipStartupMigrations {
+			if err := repo.Migrate(ctx); err != nil {
+				repo.Close()
+				return nil, err
+			}
 		}
 		store, err := s3.New(ctx, cfg.S3Endpoint, cfg.S3AccessKey, cfg.S3SecretKey, cfg.S3Bucket, cfg.S3UseSSL)
 		if err != nil {
@@ -99,6 +101,29 @@ func Open(ctx context.Context, cfg config.Config, withConsumer bool, logger *slo
 	resources.Worker = worker.New(resources.Repository, resources.Storage, processor, cfg.WorkerRetryAttempts, cfg.WorkerRetryBaseDelay, cfg.WorkerRetryMaxDelay, logger)
 	return resources, nil
 }
+
+func Migrate(ctx context.Context, dsn string) error {
+	if dsn == "" {
+		return fmt.Errorf("DATABASE_URL must be set for migrations")
+	}
+	repo, err := openRepository(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("initialize migration connection: %w", err)
+	}
+	defer repo.Close()
+	return repo.Migrate(ctx)
+}
+
+func openRepository(ctx context.Context, dsn string) (*postgres.Repository, error) {
+	var repo *postgres.Repository
+	err := retry(ctx, func() error {
+		var err error
+		repo, err = postgres.New(ctx, dsn)
+		return err
+	})
+	return repo, err
+}
+
 func retry(ctx context.Context, fn func() error) error {
 	var last error
 	for attempt := 0; attempt < 30; attempt++ {

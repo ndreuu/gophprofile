@@ -5,7 +5,7 @@
 Требуется Docker с Compose и не менее 4 ГБ RAM для Docker.
 
 ```sh
-git clone --branch sprint12 git@github.com:ndreuu/gophprofile.git
+git clone --branch sprint13 git@github.com:ndreuu/gophprofile.git
 cd gophprofile
 cp .env.example .env
 docker compose up --build -d --wait --wait-timeout 300
@@ -42,3 +42,9 @@ APP_MODE=demo go run ./cmd/server
 ```
 
 Откройте http://localhost:8080. Остановка — `Ctrl+C`. Данные демо хранятся в памяти.
+
+## Kubernetes
+
+Для учебного кластера с Kubernetes 1.29+, Helm и динамическим провижинингом томов используйте [инструкцию по развёртыванию](docs/kubernetes.md). Она описывает локальный и production-профили, схему архитектуры, миграции, автомасштабирование и сбор метрик.
+
+Контракт HTTP API доступен в [OpenAPI](docs/openapi.yaml).

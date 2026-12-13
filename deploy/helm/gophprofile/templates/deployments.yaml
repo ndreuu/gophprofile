@@ -1,0 +1,85 @@
+{{- $root := . -}}
+{{- $name := include "gophprofile.name" . -}}
+{{- range $component, $options := dict "server" .Values.server "worker" .Values.worker }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-{{ $component }}
+  labels:
+    {{- include "gophprofile.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  {{- if not (and (eq $component "server") $root.Values.server.hpa.enabled) }}
+  replicas: {{ $options.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "gophprofile.selector" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ $component }}
+  template:
+    metadata:
+      labels:
+        {{- include "gophprofile.selector" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $component }}
+        gophprofile.io/role: application
+      annotations:
+        checksum/config: {{ include (print $root.Template.BasePath "/config.yaml") $root | sha256sum }}
+        {{- if $root.Values.secret.create }}
+        checksum/secret: {{ include (print $root.Template.BasePath "/secret.yaml") $root | sha256sum }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ $root.Values.app.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- include "gophprofile.podSecurity" $root | nindent 8 }}
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "gophprofile.image" $root | quote }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          command: ["/app/{{ $component }}"]
+          securityContext:
+            {{- include "gophprofile.containerSecurity" $root | nindent 12 }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-config
+          env:
+            {{- range $key := list "DATABASE_URL" "S3_ACCESS_KEY" "S3_SECRET_KEY" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "gophprofile.secret" $root }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- if eq $component "server" }}
+            - name: HTTP_ADDR
+              value: ":8080"
+            - name: SERVER_METRICS_ADDR
+              value: ":9091"
+            {{- else }}
+            - name: METRICS_ADDR
+              value: ":9091"
+            {{- end }}
+          ports:
+            {{- if eq $component "server" }}
+            - name: http
+              containerPort: 8080
+            {{- end }}
+            - name: metrics
+              containerPort: 9091
+          {{- include "gophprofile.probes" (ternary "http" "metrics" (eq $component "server")) | nindent 10 }}
+          resources:
+            {{- toYaml $options.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+{{- end }}

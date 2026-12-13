@@ -1,0 +1,98 @@
+name: Kubernetes
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  helm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.2.0
+      - name: Validate release profiles
+        run: |
+          chart=deploy/helm/gophprofile
+          helm lint --strict "$chart" -f "$chart/values-local.yaml"
+          helm lint --strict "$chart" -f "$chart/values-production.yaml" \
+            --set app.kafkaBrokers=kafka.example.com:9092,app.s3Endpoint=s3.example.com:443
+          helm template gophprofile "$chart" -n gophprofile -f "$chart/values-production.yaml" \
+            --set app.kafkaBrokers=kafka.example.com:9092,app.s3Endpoint=s3.example.com:443 > /tmp/gophprofile-production.yaml
+          grep -q 'pre-install,pre-upgrade' /tmp/gophprofile-production.yaml
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: gophprofile
+          version: v0.31.0
+      - name: Build and load application images
+        run: |
+          docker build -t gophprofile:local .
+          docker build -f docker/minio.Dockerfile -t gophprofile-minio:local .
+          kind load docker-image --name gophprofile gophprofile:local gophprofile-minio:local
+      - name: Install cluster components
+        run: |
+          helm repo add traefik https://traefik.github.io/charts
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm upgrade --install traefik traefik/traefik -n traefik --create-namespace \
+            --version 42.4.3 --set service.type=ClusterIP --wait --timeout 5m
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml
+          kubectl -n kube-system patch deployment metrics-server --type=json \
+            -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          helm upgrade --install monitor prometheus-community/kube-prometheus-stack -n monitoring --create-namespace \
+            --version 94.2.2 --set grafana.enabled=false --set alertmanager.enabled=false \
+            --set nodeExporter.enabled=false --set kubeStateMetrics.enabled=false \
+            --set prometheus.prometheusSpec.serviceMonitorSelector.matchLabels.gophprofile-scrape=true \
+            --wait --timeout 8m
+      - name: Deploy GophProfile
+        run: |
+          kubectl create namespace gophprofile
+          kubectl label namespace gophprofile pod-security.kubernetes.io/enforce=restricted
+          postgres_password=$(openssl rand -hex 24)
+          s3_password=$(openssl rand -hex 24)
+          kubectl -n gophprofile create secret generic gophprofile-credentials \
+            --from-literal=POSTGRES_PASSWORD="$postgres_password" \
+            --from-literal=DATABASE_URL="postgres://gophprofile:$postgres_password@gophprofile-postgres:5432/gophprofile?sslmode=disable" \
+            --from-literal=S3_ACCESS_KEY=gophprofile \
+            --from-literal=S3_SECRET_KEY="$s3_password"
+          helm upgrade --install gophprofile deploy/helm/gophprofile -n gophprofile \
+            -f deploy/helm/gophprofile/values-local.yaml --set monitoring.enabled=true \
+            --set-string monitoring.labels.gophprofile-scrape=true --wait --timeout 8m
+          helm get hooks gophprofile -n gophprofile | grep 'post-install,post-upgrade'
+          helm upgrade gophprofile deploy/helm/gophprofile -n gophprofile --reuse-values --wait --timeout 4m
+      - name: Check ingress, avatar pipeline, autoscaling and scraping
+        shell: bash
+        run: |
+          kubectl -n traefik port-forward svc/traefik 18080:80 > /tmp/gophprofile-ingress.log 2>&1 &
+          ingress_pid=$!
+          kubectl -n monitoring port-forward svc/prometheus-operated 19090:9090 > /tmp/gophprofile-prometheus.log 2>&1 &
+          prometheus_pid=$!
+          trap 'kill "$ingress_pid" "$prometheus_pid" 2>/dev/null || true' EXIT
+
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 2 \
+            -H 'Host: gophprofile.localhost' http://127.0.0.1:18080/livez
+          python3 scripts/smoke.py --url http://127.0.0.1:18080 --host gophprofile.localhost
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: gophprofile.localhost' http://127.0.0.1:18080/metrics)" = 404
+
+          kubectl -n gophprofile wait --for=condition=ScalingActive hpa/gophprofile-server --timeout=150s
+          kubectl -n gophprofile get hpa gophprofile-server
+          kubectl -n gophprofile get servicemonitor gophprofile
+          for attempt in {1..25}; do
+            if curl -fsS http://127.0.0.1:19090/api/v1/targets?state=active > /tmp/gophprofile-targets.json \
+              && python3 -c 'import json, sys; targets = json.load(sys.stdin)["data"]["activeTargets"]; up = [t for t in targets if t["health"] == "up" and t["scrapePool"].startswith("serviceMonitor/gophprofile/gophprofile/")]; assert len(up) >= 3, up' < /tmp/gophprofile-targets.json; then
+              exit 0
+            fi
+            sleep 4
+          done
+          exit 1
+      - name: Kubernetes diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,pvc,svc -A -o wide || true
+          kubectl -n gophprofile get events --sort-by=.lastTimestamp || true
+          for resource in deployment/gophprofile-server deployment/gophprofile-worker statefulset/gophprofile-postgres statefulset/gophprofile-kafka statefulset/gophprofile-minio job/gophprofile-migrate; do
+            kubectl -n gophprofile logs "$resource" --tail=80 || true
+          done
