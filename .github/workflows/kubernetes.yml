@@ -38,14 +38,14 @@ jobs:
           helm repo add traefik https://traefik.github.io/charts
           helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
           helm upgrade --install traefik traefik/traefik -n traefik --create-namespace \
-            --version 42.4.3 --set service.type=ClusterIP --wait --timeout 5m
+            --version 42.4.3 --set service.spec.type=ClusterIP --wait --timeout 5m
           kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml
           kubectl -n kube-system patch deployment metrics-server --type=json \
             -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
           helm upgrade --install monitor prometheus-community/kube-prometheus-stack -n monitoring --create-namespace \
             --version 94.2.2 --set grafana.enabled=false --set alertmanager.enabled=false \
             --set nodeExporter.enabled=false --set kubeStateMetrics.enabled=false \
-            --set prometheus.prometheusSpec.serviceMonitorSelector.matchLabels.gophprofile-scrape=true \
+            --set-string prometheus.prometheusSpec.serviceMonitorSelector.matchLabels.gophprofile-scrape=true \
             --wait --timeout 8m
       - name: Deploy GophProfile
         run: |
