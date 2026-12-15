@@ -72,9 +72,13 @@ jobs:
       - name: Check ingress, avatar pipeline, autoscaling and scraping
         shell: bash
         run: |
+          prometheus_name=$(kubectl -n monitoring get prometheus -l app.kubernetes.io/instance=monitor -o jsonpath='{.items[0].metadata.name}')
+          prometheus_pod="prometheus-$prometheus_name-0"
+          kubectl -n monitoring wait --for=create "pod/$prometheus_pod" --timeout=150s
+          kubectl -n monitoring wait --for=condition=Ready "pod/$prometheus_pod" --timeout=150s
           kubectl -n traefik port-forward svc/traefik 18080:80 > /tmp/gophprofile-ingress.log 2>&1 &
           ingress_pid=$!
-          kubectl -n monitoring port-forward svc/prometheus-operated 19090:9090 > /tmp/gophprofile-prometheus.log 2>&1 &
+          kubectl -n monitoring port-forward "pod/$prometheus_pod" 19090:9090 > /tmp/gophprofile-prometheus.log 2>&1 &
           prometheus_pid=$!
           trap 'kill "$ingress_pid" "$prometheus_pid" 2>/dev/null || true' EXIT
 
@@ -87,6 +91,10 @@ jobs:
           kubectl -n gophprofile get hpa gophprofile-server
           kubectl -n gophprofile get servicemonitor gophprofile
           for attempt in {1..25}; do
+            if ! kill -0 "$prometheus_pid" 2>/dev/null; then
+              cat /tmp/gophprofile-prometheus.log
+              exit 1
+            fi
             if curl -fsS http://127.0.0.1:19090/api/v1/targets?state=active > /tmp/gophprofile-targets.json; then
               healthy=$(jq '[.data.activeTargets[] | select(.labels.namespace == "gophprofile" and .labels.service == "gophprofile-metrics" and .health == "up")] | length' /tmp/gophprofile-targets.json)
               if [ "$healthy" -ge 3 ]; then
