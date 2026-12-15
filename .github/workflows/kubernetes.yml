@@ -42,12 +42,9 @@ jobs:
           kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml
           kubectl -n kube-system patch deployment metrics-server --type=json \
             -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
-          helm upgrade --install monitor prometheus-community/kube-prometheus-stack -n monitoring --create-namespace \
-            --version 94.2.2 --set grafana.enabled=false --set alertmanager.enabled=false \
-            --set nodeExporter.enabled=false --set kubeStateMetrics.enabled=false \
-            --set prometheus.prometheusSpec.serviceDiscoveryRole=EndpointSlice \
-            --set-string prometheus.prometheusSpec.serviceMonitorSelector.matchLabels.gophprofile-scrape=true \
-            --wait --timeout 8m
+          helm show crds prometheus-community/kube-prometheus-stack --version 94.2.2 \
+            | kubectl apply --server-side -f -
+          kubectl wait --for=condition=Established crd/servicemonitors.monitoring.coreos.com --timeout=90s
       - name: Deploy GophProfile
         run: |
           kubectl create namespace gophprofile
@@ -64,6 +61,14 @@ jobs:
             --set-string monitoring.labels.gophprofile-scrape=true,monitoring.interval=10s --wait --timeout 8m
           helm get hooks gophprofile -n gophprofile | grep 'post-install,post-upgrade'
           helm upgrade gophprofile deploy/helm/gophprofile -n gophprofile --reuse-values --wait --timeout 4m
+      - name: Start Prometheus after registering the ServiceMonitor
+        run: |
+          helm upgrade --install monitor prometheus-community/kube-prometheus-stack -n monitoring --create-namespace \
+            --version 94.2.2 --set grafana.enabled=false --set alertmanager.enabled=false \
+            --set nodeExporter.enabled=false --set kubeStateMetrics.enabled=false \
+            --set prometheus.prometheusSpec.serviceDiscoveryRole=EndpointSlice \
+            --set-string prometheus.prometheusSpec.serviceMonitorSelector.matchLabels.gophprofile-scrape=true \
+            --skip-crds --wait --timeout 8m
       - name: Check ingress, avatar pipeline, autoscaling and scraping
         shell: bash
         run: |
@@ -95,6 +100,8 @@ jobs:
           kubectl -n gophprofile get endpointslices -l kubernetes.io/service-name=gophprofile-metrics -o yaml || true
           kubectl -n gophprofile get servicemonitor gophprofile -o yaml || true
           kubectl -n monitoring get prometheus,pod --show-labels || true
+          curl -fsS http://127.0.0.1:19090/api/v1/status/config | jq -r '.data.yaml' | grep -E 'job_name:|gophprofile' || true
+          kubectl -n monitoring logs -l app=kube-prometheus-stack-operator --tail=50 || true
           exit 1
       - name: Kubernetes diagnostics
         if: failure()
