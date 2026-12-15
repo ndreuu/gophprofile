@@ -44,7 +44,8 @@ jobs:
             -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
           helm show crds prometheus-community/kube-prometheus-stack --version 94.2.2 \
             | kubectl apply --server-side -f -
-          kubectl wait --for=condition=Established crd/servicemonitors.monitoring.coreos.com crd/prometheusrules.monitoring.coreos.com --timeout=90s
+          kubectl wait --for=jsonpath='{.status.conditions[?(@.type=="Established")].status}'=True \
+            crd/servicemonitors.monitoring.coreos.com crd/prometheusrules.monitoring.coreos.com --timeout=90s
       - name: Deploy GophProfile
         run: |
           kubectl create namespace gophprofile
@@ -146,6 +147,7 @@ jobs:
         if: failure()
         run: |
           kubectl get pods,pvc,svc -A -o wide || true
+          kubectl -n gophprofile describe hpa gophprofile-server || true
           kubectl -n gophprofile get events --sort-by=.lastTimestamp || true
           for resource in deployment/gophprofile-server deployment/gophprofile-worker statefulset/gophprofile-postgres statefulset/gophprofile-kafka statefulset/gophprofile-minio job/gophprofile-migrate; do
             kubectl -n gophprofile logs "$resource" --tail=80 || true
