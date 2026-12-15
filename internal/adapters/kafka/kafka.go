@@ -141,8 +141,7 @@ func NewConsumer(brokers []string, topic, group string, logger *slog.Logger) (*C
 
 func (c *Consumer) Close() { c.client.CloseAllowingRebalance() }
 
-// Run handles one record at a time. A failed handler is retried before polling
-// the next record, so a later offset can never acknowledge unfinished work.
+// Run retries a failed handler before polling the next record.
 func (c *Consumer) Run(ctx context.Context, handler func(context.Context, domain.Event) error) error {
 	if handler == nil {
 		return fmt.Errorf("kafka event handler must not be nil")

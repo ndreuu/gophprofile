@@ -26,12 +26,16 @@ flowchart LR
 
 Нужны Kubernetes 1.29+, Helm, Docker и StorageClass по умолчанию. Выберите локальный контекст явно, например `rancher-desktop` или `kind-gophprofile`. Для проверки Ingress установите контроллер Traefik в namespace `traefik`. Для работы HPA нужен Metrics Server, который обслуживает `metrics.k8s.io`. Прямой доступ через port-forward не требует Ingress.
 
-Соберите образы в Docker-окружении кластера. В Rancher Desktop выберите Moby. Для kind загрузите те же теги в узлы.
+Соберите образы в Docker-окружении кластера. В Rancher Desktop выберите Moby.
 
 ```sh
 docker build -t gophprofile:local .
 docker build -f docker/minio.Dockerfile -t gophprofile-minio:local .
-# Только для кластера kind с именем gophprofile
+```
+
+Для кластера kind с именем `gophprofile` загрузите образы в узлы.
+
+```sh
 kind load docker-image --name gophprofile gophprofile:local gophprofile-minio:local
 ```
 

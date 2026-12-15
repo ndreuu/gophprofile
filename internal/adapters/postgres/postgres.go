@@ -239,8 +239,7 @@ func storageKeys(avatar domain.Avatar) []string {
 	return keys
 }
 
-// ProcessEvent atomically commits the inbox marker and successful work. Callback
-// writes to S3 must use deterministic keys because external writes cannot roll back.
+// ProcessEvent commits the inbox marker and result atomically. Use deterministic S3 keys for retries.
 func (r *Repository) ProcessEvent(ctx context.Context, event domain.Event, handler domain.EventHandler) (err error) {
 	ctx, span := startDatabaseSpan(ctx, "process_event")
 	defer func() { finishDatabaseSpan(span, err) }()
@@ -292,8 +291,7 @@ func (r *Repository) ProcessEvent(ctx context.Context, event domain.Event, handl
 	return commit(ctx, tx, "process message")
 }
 
-// DispatchPending publishes one event while holding its outbox row lock. A lost
-// broker acknowledgement may cause redelivery; the worker's inbox handles it.
+// DispatchPending publishes under the outbox row lock. The inbox handles redelivery.
 func (r *Repository) DispatchPending(ctx context.Context, publish func(context.Context, domain.Event) error) (dispatched bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
