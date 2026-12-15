@@ -21,6 +21,7 @@ app:
   s3UseSSL: false
   s3Bucket: avatars
   allowedOrigins: ""
+  rateLimitRequests: 120
   shutdownTimeout: 45s
   terminationGracePeriodSeconds: 100
   otlpEndpoint: ""
@@ -64,6 +65,8 @@ monitoring:
   enabled: false
   labels: {}
   interval: 30s
+  grafanaDashboard: true
+  grafanaDatasourceUID: prometheus
 
 networkPolicy:
   enabled: true

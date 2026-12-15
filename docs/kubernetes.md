@@ -81,9 +81,25 @@ helm upgrade --install gophprofile deploy/helm/gophprofile \
 - Перед публикацией подключите доверенный шлюз, который аутентифицирует пользователя, удаляет входящий `X-User-ID` и выставляет значение по проверенной идентичности. Прямой доступ клиентов к Service должен быть закрыт. Учебная конфигурация использует заголовок напрямую.
 - `/livez` проверяет процесс, `/health` проверяет зависимости. При SIGTERM новые проверки готовности получают 503, HTTP-сервер завершает текущие запросы в пределах `app.shutdownTimeout`, worker оставляет неподтверждённые Kafka-сообщения для повторной доставки. Время завершения Pod включает остановку сервера и сброс буфера трассировки.
 
-## Метрики и проверка
+## Circuit breaker
 
-При `monitoring.enabled=true` в кластере должен быть установлен Prometheus Operator. Настройте выбор namespace приложения и меток ресурса через `monitoring.labels` под используемый экземпляр Prometheus. В `metricsPeers` разрешите Pod Prometheus доступ к порту 9091. Убедитесь, что все Pod server и worker появились среди таргетов Prometheus. Параметры HPA по умолчанию задают 70% CPU, 80% памяти и диапазон от 2 до 10 реплик.
+PostgreSQL, S3 и отправка событий в Kafka используют circuit breaker. После пяти последовательных сетевых или временных серверных ошибок новые операции приостанавливаются на 10 секунд. Затем допускается один пробный вызов. Успех возобновляет работу. Чтение из Kafka защищено на этапе подключения к брокеру. Ошибки проверки данных и отмена запроса не открывают circuit breaker. Если circuit breaker прерывает HTTP-операцию, клиент получает 503 с `Retry-After`. Worker сохраняет существующую повторную доставку.
+
+## Метрики и алерты
+
+При `monitoring.enabled=true` Helm создаёт ServiceMonitor, PrometheusRule и ConfigMap с дашбордом Grafana. Установите Prometheus Operator и kube-state-metrics, например через kube-prometheus-stack. Prometheus должен выбирать ServiceMonitor и PrometheusRule в namespace приложения. Укажите подходящую метку через `monitoring.labels`, например `release=monitor` для релиза kube-prometheus-stack с таким именем. В `metricsPeers` разрешите Pod Prometheus доступ к порту 9091.
+
+Включите Grafana sidecar для ConfigMap с меткой `grafana_dashboard=1` и настройте поиск в namespace приложения. Укажите UID источника Prometheus в `monitoring.grafanaDatasourceUID` (по умолчанию `prometheus`). Дашборд **GophProfile · Kubernetes** показывает готовые узлы, доступные Pod, фактическое и целевое число реплик HPA, доступность целей Prometheus, HTTP-статусы и P95 задержки. Метрики узлов, Deployment и HPA поступают из kube-state-metrics.
+
+| Алерт | Условие |
+| --- | --- |
+| `GophProfileHighHTTPErrorRatio` | Доля HTTP 5xx выше 5% за 5 минут при не менее 20 запросах. Условие сохраняется 2 минуты. |
+| `GophProfileHighHTTPLatency` | P95 выше 500 мс за 5 минут при не менее 20 запросах. Условие сохраняется 2 минуты. |
+| `GophProfileTargetDown` | Цель недоступна или список целей пуст 1 минуту. |
+
+Алерты видны в интерфейсе Prometheus. Для доставки уведомлений настройте получатели Alertmanager в используемом окружении.
+
+HPA меняет число реплик API от 2 до 10 при целевой загрузке 70% CPU или 80% памяти.
 
 ```sh
 kubectl --context "$context" -n gophprofile get hpa,servicemonitor
@@ -92,4 +108,4 @@ kubectl --context "$context" -n gophprofile logs deployment/gophprofile-server
 kubectl --context "$context" -n gophprofile logs deployment/gophprofile-worker
 ```
 
-Тестовый workflow проверяет Helm, развёртывает сервис в отдельном kind-кластере и выполняет проверку HTTP API, миграций, HPA и метрик. Спецификация маршрутов и форматов ответов находится в [OpenAPI](openapi.yaml).
+Тестовый workflow проверяет Helm, развёртывает сервис в отдельном kind-кластере и проверяет миграции, HTTP API через Ingress, трафик на нескольких репликах, рост числа готовых реплик под нагрузкой, сетевую изоляцию, алерты и дашборд с метриками кластера. Спецификация маршрутов и форматов ответов находится в [OpenAPI](openapi.yaml).

@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"gophprofile/internal/domain"
+	"gophprofile/internal/resilience"
 	"gophprofile/web"
 )
 
@@ -326,6 +327,10 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, domain.ErrProcessing):
 		w.Header().Set("Retry-After", "2")
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Thumbnail is still processing"})
+	case errors.Is(err, resilience.ErrUnavailable):
+		w.Header().Set("Retry-After", strconv.Itoa(int(resilience.Cooldown/time.Second)))
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Dependency temporarily unavailable"})
 	default:
 		h.logger.ErrorContext(r.Context(), "request failed", "request_id", middleware.GetReqID(r.Context()), "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})

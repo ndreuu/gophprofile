@@ -44,7 +44,7 @@ jobs:
             -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
           helm show crds prometheus-community/kube-prometheus-stack --version 94.2.2 \
             | kubectl apply --server-side -f -
-          kubectl wait --for=condition=Established crd/servicemonitors.monitoring.coreos.com --timeout=90s
+          kubectl wait --for=condition=Established crd/servicemonitors.monitoring.coreos.com crd/prometheusrules.monitoring.coreos.com --timeout=90s
       - name: Deploy GophProfile
         run: |
           kubectl create namespace gophprofile
@@ -57,19 +57,18 @@ jobs:
             --from-literal=S3_ACCESS_KEY=gophprofile \
             --from-literal=S3_SECRET_KEY="$s3_password"
           helm upgrade --install gophprofile deploy/helm/gophprofile -n gophprofile \
-            -f deploy/helm/gophprofile/values-local.yaml --set monitoring.enabled=true \
-            --set-string monitoring.labels.gophprofile-scrape=true,monitoring.interval=10s --wait --timeout 8m
+            -f deploy/helm/gophprofile/values-local.yaml --set monitoring.enabled=true,app.rateLimitRequests=10000 \
+            --set-string monitoring.labels.release=monitor,monitoring.interval=10s --wait --timeout 8m
           helm get hooks gophprofile -n gophprofile | grep 'post-install,post-upgrade'
           helm upgrade gophprofile deploy/helm/gophprofile -n gophprofile --reuse-values --wait --timeout 4m
       - name: Start Prometheus after registering the ServiceMonitor
         run: |
           helm upgrade --install monitor prometheus-community/kube-prometheus-stack -n monitoring --create-namespace \
-            --version 94.2.2 --set grafana.enabled=false --set alertmanager.enabled=false \
-            --set nodeExporter.enabled=false --set kubeStateMetrics.enabled=false \
+            --version 94.2.2 --set grafana.sidecar.dashboards.searchNamespace=ALL \
+            --set nodeExporter.enabled=false \
             --set prometheus.prometheusSpec.serviceDiscoveryRole=EndpointSlice \
-            --set-string prometheus.prometheusSpec.serviceMonitorSelector.matchLabels.gophprofile-scrape=true \
             --skip-crds --wait --timeout 8m
-      - name: Check ingress, avatar pipeline, autoscaling and scraping
+      - name: Verify ingress, autoscaling, observability and network isolation
         shell: bash
         run: |
           prometheus_name=$(kubectl -n monitoring get prometheus -l app.kubernetes.io/instance=monitor -o jsonpath='{.items[0].metadata.name}')
@@ -80,7 +79,9 @@ jobs:
           ingress_pid=$!
           kubectl -n monitoring port-forward "pod/$prometheus_pod" 19090:9090 > /tmp/gophprofile-prometheus.log 2>&1 &
           prometheus_pid=$!
-          trap 'kill "$ingress_pid" "$prometheus_pid" 2>/dev/null || true' EXIT
+          kubectl -n monitoring port-forward svc/monitor-grafana 13000:80 > /tmp/gophprofile-grafana.log 2>&1 &
+          grafana_pid=$!
+          trap 'kill "$ingress_pid" "$prometheus_pid" "$grafana_pid" 2>/dev/null || true' EXIT
 
           curl -fsS --retry 20 --retry-connrefused --retry-delay 2 \
             -H 'Host: gophprofile.localhost' http://127.0.0.1:18080/livez
@@ -90,6 +91,7 @@ jobs:
           kubectl -n gophprofile wait --for=condition=ScalingActive hpa/gophprofile-server --timeout=150s
           kubectl -n gophprofile get hpa gophprofile-server
           kubectl -n gophprofile get servicemonitor gophprofile
+          healthy=0
           for attempt in {1..25}; do
             if ! kill -0 "$prometheus_pid" 2>/dev/null; then
               cat /tmp/gophprofile-prometheus.log
@@ -99,18 +101,47 @@ jobs:
               healthy=$(jq '[.data.activeTargets[] | select(.labels.namespace == "gophprofile" and .labels.service == "gophprofile-metrics" and .health == "up")] | length' /tmp/gophprofile-targets.json)
               if [ "$healthy" -ge 3 ]; then
                 echo "Prometheus is scraping $healthy GophProfile pods"
-                exit 0
+                break
               fi
             fi
             sleep 4
           done
-          jq '.data.activeTargets | map({scrapePool, labels, health, lastError})' /tmp/gophprofile-targets.json || true
-          kubectl -n gophprofile get endpointslices -l kubernetes.io/service-name=gophprofile-metrics -o yaml || true
-          kubectl -n gophprofile get servicemonitor gophprofile -o yaml || true
-          kubectl -n monitoring get prometheus,pod --show-labels || true
-          curl -fsS http://127.0.0.1:19090/api/v1/status/config | jq -r '.data.yaml' | grep -E 'job_name:|gophprofile' || true
-          kubectl -n monitoring logs -l app=kube-prometheus-stack-operator --tail=50 || true
-          exit 1
+          if [ "$healthy" -lt 3 ]; then
+            jq '.data.activeTargets | map({scrapePool, labels, health, lastError})' /tmp/gophprofile-targets.json || true
+            kubectl -n gophprofile get endpointslices -l kubernetes.io/service-name=gophprofile-metrics
+            kubectl -n monitoring logs -l app=kube-prometheus-stack-operator --tail=50 || true
+            exit 1
+          fi
+
+          cluster_monitored=false
+          for attempt in {1..20}; do
+            if curl -fsS http://127.0.0.1:19090/api/v1/rules \
+              | jq -e 'any(.data.groups[].rules[]; .name == "GophProfileTargetDown")' >/dev/null \
+              && curl -fsSG http://127.0.0.1:19090/api/v1/query \
+                --data-urlencode 'query=sum(kube_node_status_condition{condition="Ready",status="true"} == 1)' \
+              | jq -e '.data.result[0].value[1] | tonumber > 0' >/dev/null; then
+              cluster_monitored=true
+              break
+            fi
+            sleep 3
+          done
+          test "$cluster_monitored" = true
+          echo "Prometheus loaded alerts and is collecting the cluster node metrics"
+          dashboard_uid=$(kubectl -n gophprofile get configmap gophprofile-dashboard -o json | jq -r '.data["gophprofile-kubernetes.json"] | fromjson.uid')
+          grafana_user=$(kubectl -n monitoring get secret monitor-grafana -o jsonpath='{.data.admin-user}' | base64 --decode)
+          grafana_password=$(kubectl -n monitoring get secret monitor-grafana -o jsonpath='{.data.admin-password}' | base64 --decode)
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 3 -u "$grafana_user:$grafana_password" \
+            "http://127.0.0.1:13000/api/dashboards/uid/$dashboard_uid" | jq -e '.dashboard.panels | length >= 6'
+
+          python3 scripts/kubernetes_scale.py --url http://127.0.0.1:18080 \
+            --host gophprofile.localhost --prometheus http://127.0.0.1:19090
+
+          service_ip=$(kubectl -n gophprofile get svc gophprofile-http -o jsonpath='{.spec.clusterIP}')
+          kubectl -n default run policy-check --image=busybox:1.37.0 --restart=Never -- sleep 60
+          kubectl -n default wait --for=condition=Ready pod/policy-check --timeout=90s
+          kubectl -n default exec policy-check -- sh -ec \
+            'command -v wget >/dev/null; ! wget -q -T 3 -O /dev/null "$1"' check "http://$service_ip:8080/livez"
+          echo "NetworkPolicy blocked an unauthorized pod"
       - name: Kubernetes diagnostics
         if: failure()
         run: |

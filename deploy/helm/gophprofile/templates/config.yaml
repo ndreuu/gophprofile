@@ -20,6 +20,7 @@ data:
   S3_BUCKET: {{ .Values.app.s3Bucket | quote }}
   S3_USE_SSL: {{ .Values.app.s3UseSSL | quote }}
   CORS_ALLOWED_ORIGINS: {{ .Values.app.allowedOrigins | quote }}
+  RATE_LIMIT_REQUESTS: {{ .Values.app.rateLimitRequests | quote }}
   DEPLOYMENT_ENVIRONMENT: {{ .Values.app.environment | quote }}
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.app.otlpEndpoint | quote }}
   OTEL_TRACES_SAMPLER_ARG: {{ .Values.app.traceSampleRatio | quote }}
