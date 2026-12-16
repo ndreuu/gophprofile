@@ -1,0 +1,133 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $root := . -}}
+{{- $name := include "gophprofile.name" . -}}
+{{- if not .Values.networkPolicy.dnsPeers -}}
+{{- fail "networkPolicy.dnsPeers must identify the cluster DNS pods" -}}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-application
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gophprofile.selector" . | nindent 6 }}
+      gophprofile.io/role: application
+  policyTypes: [Ingress, Egress]
+  {{- with .Values.networkPolicy.metricsPeers }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 9091
+  {{- end }}
+  egress:
+    - to:
+        {{- toYaml .Values.networkPolicy.dnsPeers | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- if .Values.infrastructure.enabled }}
+    {{- range $component, $port := dict "postgres" 5432 "kafka" 9092 "minio" 9000 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "gophprofile.selector" $root | nindent 14 }}
+              app.kubernetes.io/component: {{ $component }}
+      ports:
+        - port: {{ $port }}
+    {{- end }}
+    {{- end }}
+    {{- with .Values.networkPolicy.externalEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- with .Values.networkPolicy.ingressPeers }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-http
+  labels:
+    {{- include "gophprofile.labels" $root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gophprofile.selector" $root | nindent 6 }}
+      app.kubernetes.io/component: server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 8080
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-migration
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gophprofile.selector" . | nindent 6 }}
+      gophprofile.io/role: migration
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        {{- toYaml .Values.networkPolicy.dnsPeers | nindent 8 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- if .Values.infrastructure.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "gophprofile.selector" . | nindent 14 }}
+              app.kubernetes.io/component: postgres
+      ports:
+        - port: 5432
+    {{- end }}
+    {{- with .Values.networkPolicy.externalMigrationEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- if .Values.infrastructure.enabled }}
+{{- range $component, $port := dict "postgres" 5432 "kafka" 9092 "minio" 9000 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-{{ $component }}
+  labels:
+    {{- include "gophprofile.labels" $root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gophprofile.selector" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ $component }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "gophprofile.selector" $root | nindent 14 }}
+              {{- if eq $component "postgres" }}
+            matchExpressions:
+              - key: gophprofile.io/role
+                operator: In
+                values: [application, migration]
+              {{- else }}
+              gophprofile.io/role: application
+              {{- end }}
+      ports:
+        - port: {{ $port }}
+{{- end }}
+{{- end }}
+{{- end }}

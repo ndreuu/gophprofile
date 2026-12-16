@@ -7,10 +7,10 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/minio .
 
 FROM alpine:3.24
 RUN apk add --no-cache ca-certificates tzdata \
- && addgroup -S minio && adduser -S -G minio minio \
+ && addgroup -S -g 10001 minio && adduser -S -u 10001 -G minio minio \
  && mkdir /data && chown minio:minio /data
 COPY --from=builder /out/minio /usr/local/bin/minio
 COPY --from=builder /src/LICENSE /usr/share/licenses/minio/LICENSE
-USER minio:minio
+USER 10001:10001
 EXPOSE 9000 9001
 ENTRYPOINT ["/usr/local/bin/minio"]

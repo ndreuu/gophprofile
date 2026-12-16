@@ -79,8 +79,7 @@ type Repository interface {
 }
 
 type Outbox interface {
-	// DispatchPending holds a row lock until publish succeeds and marks sent in the
-	// same transaction. Broker acknowledgement loss may cause duplicates by design.
+	// DispatchPending locks the outbox row until publish and commit. Lost acknowledgments can cause redelivery.
 	DispatchPending(context.Context, func(context.Context, Event) error) (bool, error)
 }
 

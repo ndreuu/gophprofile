@@ -16,11 +16,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"gophprofile/internal/domain"
+	"gophprofile/internal/resilience"
 )
 
 type Store struct {
-	client *minio.Client
-	bucket string
+	breaker *resilience.Breaker
+	client  *minio.Client
+	bucket  string
 }
 
 func New(_ context.Context, endpoint, accessKey, secretKey, bucket string, secure bool) (*Store, error) {
@@ -35,7 +37,7 @@ func New(_ context.Context, endpoint, accessKey, secretKey, bucket string, secur
 	if err != nil {
 		return nil, fmt.Errorf("create S3 client: %w", err)
 	}
-	return &Store{client: client, bucket: bucket}, nil
+	return &Store{client: client, bucket: bucket, breaker: resilience.New("s3", storageFailure)}, nil
 }
 
 func (s *Store) EnsureBucket(ctx context.Context) (err error) {
@@ -64,6 +66,11 @@ func (s *Store) EnsureBucket(ctx context.Context) (err error) {
 func (s *Store) Put(ctx context.Context, key string, reader io.Reader, size int64, mime string) (err error) {
 	ctx, span := s.startSpan(ctx, "PutObject")
 	defer func() { finishStorageSpan(span, err) }()
+	finish, err := s.breaker.Start()
+	if err != nil {
+		return err
+	}
+	defer func() { finish(err) }()
 	span.SetAttributes(attribute.Int64("aws.s3.object.size", size))
 	if key == "" || size < 0 || reader == nil {
 		return fmt.Errorf("invalid object parameters: %w", domain.ErrInvalid)
@@ -77,23 +84,35 @@ func (s *Store) Put(ctx context.Context, key string, reader io.Reader, size int6
 
 func (s *Store) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	ctx, span := s.startSpan(ctx, "GetObject")
+	finish, err := s.breaker.Start()
+	if err != nil {
+		finishStorageSpan(span, err)
+		return nil, err
+	}
 	object, err := s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
+		finish(err)
 		finishStorageSpan(span, err)
 		return nil, objectError("get", err)
 	}
 
 	if _, err := object.Stat(); err != nil {
 		_ = object.Close()
+		finish(err)
 		finishStorageSpan(span, err)
 		return nil, objectError("stat", err)
 	}
-	return &tracedObject{ReadCloser: object, span: span}, nil
+	return &tracedObject{ReadCloser: object, span: span, record: finish}, nil
 }
 
 func (s *Store) Delete(ctx context.Context, key string) (err error) {
 	ctx, span := s.startSpan(ctx, "DeleteObject")
 	defer func() { finishStorageSpan(span, err) }()
+	finish, err := s.breaker.Start()
+	if err != nil {
+		return err
+	}
+	defer func() { finish(err) }()
 	err = s.client.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
 	if err != nil {
 		if errors.Is(objectError("delete", err), domain.ErrNotFound) {
@@ -145,8 +164,9 @@ func finishStorageSpan(span trace.Span, err error) {
 
 type tracedObject struct {
 	io.ReadCloser
-	span trace.Span
-	once sync.Once
+	span   trace.Span
+	record func(error)
+	once   sync.Once
 }
 
 func (o *tracedObject) Read(data []byte) (int, error) {
@@ -163,10 +183,24 @@ func (o *tracedObject) Read(data []byte) (int, error) {
 
 func (o *tracedObject) Close() error {
 	err := o.ReadCloser.Close()
-	o.finish(err)
+	o.once.Do(func() {
+		o.record(resilience.ErrAbandoned)
+		finishStorageSpan(o.span, err)
+	})
 	return err
 }
 
 func (o *tracedObject) finish(err error) {
-	o.once.Do(func() { finishStorageSpan(o.span, err) })
+	o.once.Do(func() {
+		o.record(err)
+		finishStorageSpan(o.span, err)
+	})
+}
+
+func storageFailure(err error) bool {
+	var response minio.ErrorResponse
+	if errors.As(err, &response) {
+		return response.StatusCode == 429 || response.StatusCode >= 500
+	}
+	return resilience.NetworkFailure(err)
 }

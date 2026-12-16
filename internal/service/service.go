@@ -141,8 +141,7 @@ func (s *Service) DeleteCurrent(ctx context.Context, targetUserID, requesterID s
 	return s.Delete(ctx, avatar.ID, requesterID)
 }
 
-// Content returns originals while processing; requested thumbnails become available
-// only after completion. Formats are preserved for originals and JPEG for previews.
+// Content returns originals during processing and JPEG thumbnails when ready.
 func (s *Service) Content(ctx context.Context, id, size string) (domain.Avatar, io.ReadCloser, string, error) {
 	if size == "" {
 		size = "original"

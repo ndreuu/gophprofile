@@ -24,11 +24,23 @@ import (
 
 func main() {
 	health := flag.Bool("healthcheck", false, "check the running server and exit")
+	migrate := flag.Bool("migrate", false, "apply database migrations and exit")
 	flag.Parse()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if *health {
 		if err := healthcheck(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *migrate {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if err := app.Migrate(ctx, os.Getenv("DATABASE_URL")); err != nil {
+			logger.Error("database migration failed", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -109,13 +121,17 @@ func run() error {
 			}
 		})
 	}
-	handler := httpapi.New(resources.Service, resources.Checks(), logger, httpapi.Options{
+	metricsHandler := promhttp.HandlerFor(telemetry.Registry, promhttp.HandlerOpts{})
+	options := httpapi.Options{
 		AllowedOrigins:    cfg.AllowedOrigins,
 		RateLimitRequests: cfg.RateLimitRequests,
 		RateLimitWindow:   cfg.RateLimitWindow,
 		Middleware:        telemetry.Middleware,
-		MetricsHandler:    promhttp.HandlerFor(telemetry.Registry, promhttp.HandlerOpts{}),
-	})
+	}
+	if cfg.ServerMetricsAddr == "" {
+		options.MetricsHandler = metricsHandler
+	}
+	handler := httpapi.New(resources.Service, resources.Checks(), logger, options)
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -125,10 +141,27 @@ func run() error {
 		MaxHeaderBytes:    16 << 10,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-App-Mode", cfg.AppMode)
+			if r.URL.Path == "/health" && ctx.Err() != nil {
+				http.Error(w, "shutting down", http.StatusServiceUnavailable)
+				return
+			}
 			handler.ServeHTTP(w, r)
 		}),
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	var metricsServer *http.Server
+	if cfg.ServerMetricsAddr != "" {
+		mux := http.NewServeMux()
+		mux.Handle("GET /metrics", metricsHandler)
+		metricsServer = &http.Server{
+			Addr:              cfg.ServerMetricsAddr,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+			WriteTimeout:      10 * time.Second,
+			IdleTimeout:       30 * time.Second,
+		}
+		go func() { errCh <- metricsServer.ListenAndServe() }()
+	}
 	go func() {
 		logger.Info("HTTP server listening", "address", cfg.HTTPAddr, "mode", cfg.AppMode)
 		errCh <- server.ListenAndServe()
@@ -147,6 +180,12 @@ func run() error {
 		_ = server.Close()
 		if err == nil {
 			err = shutdownErr
+		}
+	}
+	if metricsServer != nil {
+		if shutdownErr := metricsServer.Shutdown(shutdown); shutdownErr != nil {
+			_ = metricsServer.Close()
+			err = errors.Join(err, shutdownErr)
 		}
 	}
 	jobs.Wait()

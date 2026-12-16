@@ -1,0 +1,31 @@
+{{- $name := include "gophprofile.name" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-http
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "gophprofile.selector" . | nindent 4 }}
+    app.kubernetes.io/component: server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-metrics
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+spec:
+  selector:
+    {{- include "gophprofile.selector" . | nindent 4 }}
+    gophprofile.io/role: application
+  ports:
+    - name: metrics
+      port: 9091
+      targetPort: metrics

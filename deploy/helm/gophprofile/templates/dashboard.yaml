@@ -1,0 +1,14 @@
+{{- if and .Values.monitoring.enabled .Values.monitoring.grafanaDashboard }}
+{{- $name := include "gophprofile.name" . }}
+{{- $uid := printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 12 }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-dashboard
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  {{ $name }}-kubernetes.json: |
+    {{- .Files.Get "dashboards/gophprofile-kubernetes.json" | replace "__UID__" (printf "gophprofile-%s" $uid) | replace "__NAMESPACE__" .Release.Namespace | replace "__NAME__" $name | replace "\"__PROMETHEUS__\"" (.Values.monitoring.grafanaDatasourceUID | toJson) | nindent 4 }}
+{{- end }}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"gophprofile/internal/domain"
+	"gophprofile/internal/resilience"
 	"gophprofile/migrations"
 )
 
@@ -30,6 +32,7 @@ type database interface {
 }
 
 type Repository struct {
+	breaker   *resilience.Breaker
 	pool      database
 	poolStats func() *pgxpool.Stat
 	migrate   func(context.Context) error
@@ -50,6 +53,7 @@ func New(ctx context.Context, dsn string) (*Repository, error) {
 	return &Repository{
 		pool:      pool,
 		poolStats: pool.Stat,
+		breaker:   resilience.New("postgresql", postgresFailure),
 		migrate: func(ctx context.Context) error {
 			db := stdlib.OpenDBFromPool(pool)
 			defer func() { _ = db.Close() }()
@@ -125,6 +129,11 @@ func scanAvatar(row scanner) (domain.Avatar, error) {
 
 // Create commits metadata and its upload event atomically.
 func (r *Repository) Create(ctx context.Context, avatar domain.Avatar, event domain.Event) (err error) {
+	finish, err := r.breaker.Start()
+	if err != nil {
+		return err
+	}
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "create_avatar")
 	defer func() { finishDatabaseSpan(span, err) }()
 	thumbnails, err := marshalThumbnails(avatar.Thumbnails)
@@ -153,6 +162,11 @@ func (r *Repository) Create(ctx context.Context, avatar domain.Avatar, event dom
 }
 
 func (r *Repository) Get(ctx context.Context, id string) (avatar domain.Avatar, err error) {
+	finish, err := r.breaker.Start()
+	if err != nil {
+		return domain.Avatar{}, err
+	}
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "get_avatar")
 	defer func() { finishDatabaseSpan(span, err) }()
 	return scanAvatar(r.pool.QueryRow(ctx, "SELECT "+avatarColumns+" FROM avatars WHERE id = $1 AND deleted_at IS NULL", id))
@@ -160,6 +174,11 @@ func (r *Repository) Get(ctx context.Context, id string) (avatar domain.Avatar, 
 
 // Current returns the newest non-deleted avatar with a stable UUID tie-breaker.
 func (r *Repository) Current(ctx context.Context, userID string) (avatar domain.Avatar, err error) {
+	finish, err := r.breaker.Start()
+	if err != nil {
+		return domain.Avatar{}, err
+	}
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "current_avatar")
 	defer func() { finishDatabaseSpan(span, err) }()
 	return scanAvatar(r.pool.QueryRow(ctx, "SELECT "+avatarColumns+` FROM avatars
@@ -167,6 +186,11 @@ func (r *Repository) Current(ctx context.Context, userID string) (avatar domain.
 }
 
 func (r *Repository) List(ctx context.Context, userID string) (result []domain.Avatar, err error) {
+	finish, err := r.breaker.Start()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "list_avatars")
 	defer func() { finishDatabaseSpan(span, err) }()
 	rows, err := r.pool.Query(ctx, "SELECT "+avatarColumns+` FROM avatars
@@ -191,6 +215,11 @@ func (r *Repository) List(ctx context.Context, userID string) (result []domain.A
 
 // SoftDelete serializes with processing so deletion includes every completed file.
 func (r *Repository) SoftDelete(ctx context.Context, id, userID string, event domain.Event) (err error) {
+	finish, err := r.breaker.Start()
+	if err != nil {
+		return err
+	}
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "soft_delete_avatar")
 	defer func() { finishDatabaseSpan(span, err) }()
 	tx, err := r.pool.Begin(ctx)
@@ -239,9 +268,13 @@ func storageKeys(avatar domain.Avatar) []string {
 	return keys
 }
 
-// ProcessEvent atomically commits the inbox marker and successful work. Callback
-// writes to S3 must use deterministic keys because external writes cannot roll back.
+// ProcessEvent commits the inbox marker and result atomically. Use deterministic S3 keys for retries.
 func (r *Repository) ProcessEvent(ctx context.Context, event domain.Event, handler domain.EventHandler) (err error) {
+	finish, err := r.breaker.Start()
+	if err != nil {
+		return err
+	}
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "process_event")
 	defer func() { finishDatabaseSpan(span, err) }()
 	tx, err := r.pool.Begin(ctx)
@@ -273,7 +306,7 @@ func (r *Repository) ProcessEvent(ctx context.Context, event domain.Event, handl
 	}
 	result, err := handler(ctx, avatar)
 	if err != nil {
-		return fmt.Errorf("process %s: %w", event.Type, err)
+		return &downstreamError{fmt.Errorf("process %s: %w", event.Type, err)}
 	}
 	if result.Thumbnails != nil {
 		avatar.Thumbnails = result.Thumbnails
@@ -292,9 +325,13 @@ func (r *Repository) ProcessEvent(ctx context.Context, event domain.Event, handl
 	return commit(ctx, tx, "process message")
 }
 
-// DispatchPending publishes one event while holding its outbox row lock. A lost
-// broker acknowledgement may cause redelivery; the worker's inbox handles it.
+// DispatchPending publishes under the outbox row lock. The inbox handles redelivery.
 func (r *Repository) DispatchPending(ctx context.Context, publish func(context.Context, domain.Event) error) (dispatched bool, err error) {
+	finish, err := r.breaker.Start()
+	if err != nil {
+		return false, err
+	}
+	defer func() { finish(err) }()
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin outbox dispatch: %w", err)
@@ -318,7 +355,7 @@ func (r *Repository) DispatchPending(ctx context.Context, publish func(context.C
 	ctx, span := startDatabaseSpan(ctx, "dispatch_outbox")
 	defer func() { finishDatabaseSpan(span, err) }()
 	if err := publish(ctx, event); err != nil {
-		return false, fmt.Errorf("publish outbox event: %w", err)
+		return false, &downstreamError{fmt.Errorf("publish outbox event: %w", err)}
 	}
 	if _, err := tx.Exec(ctx, "UPDATE outbox SET sent_at = now() WHERE id = $1", id); err != nil {
 		return false, fmt.Errorf("mark outbox event sent: %w", err)
@@ -374,6 +411,11 @@ func finishDatabaseSpan(span trace.Span, err error) {
 
 // ObservabilityStats reads the persistent active object bytes and pending outbox count.
 func (r *Repository) ObservabilityStats(ctx context.Context) (storageBytes int64, queueDepth int64, acquired, idle, total int32, err error) {
+	finish, err := r.breaker.Start()
+	if err != nil {
+		return 0, 0, 0, 0, 0, err
+	}
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "observability_stats")
 	defer func() { finishDatabaseSpan(span, err) }()
 	err = r.pool.QueryRow(ctx, `SELECT
@@ -390,4 +432,22 @@ func (r *Repository) ObservabilityStats(ctx context.Context) (storageBytes int64
 		acquired, idle, total = stats.AcquiredConns(), stats.IdleConns(), stats.TotalConns()
 	}
 	return storageBytes, queueDepth, acquired, idle, total, nil
+}
+
+type downstreamError struct{ error }
+
+func (e *downstreamError) Unwrap() error { return e.error }
+
+func postgresFailure(err error) bool {
+	var downstream *downstreamError
+	if errors.As(err, &downstream) {
+		return false
+	}
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) {
+		return strings.HasPrefix(pgError.Code, "08") || strings.HasPrefix(pgError.Code, "53") ||
+			pgError.Code == "57P01" || pgError.Code == "57P02" || pgError.Code == "57P03"
+	}
+	var connectError *pgconn.ConnectError
+	return errors.As(err, &connectError) || resilience.NetworkFailure(err)
 }

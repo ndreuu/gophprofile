@@ -1,0 +1,74 @@
+{{- if .Values.infrastructure.enabled -}}
+{{- $root := . -}}
+{{- $name := include "gophprofile.name" . -}}
+{{- $ports := dict "postgres" 5432 "kafka" 9092 "minio" 9000 -}}
+{{- $users := dict "postgres" 70 "kafka" 1000 "minio" 10001 -}}
+{{- range $component := list "postgres" "kafka" "minio" }}
+{{- $options := index $root.Values.infrastructure $component }}
+{{- $resource := printf "%s-%s" $name $component }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $resource }}
+  labels:
+    {{- include "gophprofile.labels" $root | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "gophprofile.selector" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  ports:
+    - port: {{ index $ports $component }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $resource }}
+  labels:
+    {{- include "gophprofile.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  serviceName: {{ $resource }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "gophprofile.selector" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ $component }}
+  template:
+    metadata:
+      labels:
+        {{- include "gophprofile.selector" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $component }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ index $users $component }}
+        runAsGroup: {{ index $users $component }}
+        fsGroup: {{ index $users $component }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $component }}
+          image: {{ $options.image | quote }}
+          imagePullPolicy: {{ default "IfNotPresent" $options.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          {{- include (printf "gophprofile.%s" $component) $root | nindent 10 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $root.Values.infrastructure.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $options.storage }}
+{{- end }}
+{{- end }}

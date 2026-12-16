@@ -20,6 +20,7 @@ def png(width=180, height=120):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--url', default='http://127.0.0.1:8080')
+    parser.add_argument('--host', help='override the Host header, for example when forwarding to an Ingress controller')
     parser.add_argument('--write-fixture', help='write a PNG fixture and exit')
     args = parser.parse_args()
     if args.write_fixture:
@@ -31,7 +32,10 @@ def main():
     avatar_id = None
 
     def request(method, route, payload=None, headers=None, expected=200):
-        req = urllib.request.Request(base + route, data=payload, method=method, headers=headers or {})
+        request_headers = dict(headers or {})
+        if args.host:
+            request_headers['Host'] = args.host
+        req = urllib.request.Request(base + route, data=payload, method=method, headers=request_headers)
         try:
             response = urllib.request.urlopen(req, timeout=10)
         except urllib.error.HTTPError as e:
