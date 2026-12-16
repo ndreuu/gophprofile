@@ -129,11 +129,11 @@ func scanAvatar(row scanner) (domain.Avatar, error) {
 
 // Create commits metadata and its upload event atomically.
 func (r *Repository) Create(ctx context.Context, avatar domain.Avatar, event domain.Event) (err error) {
-	finish, err := r.breaker.Start(&err)
+	finish, err := r.breaker.Start()
 	if err != nil {
 		return err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "create_avatar")
 	defer func() { finishDatabaseSpan(span, err) }()
 	thumbnails, err := marshalThumbnails(avatar.Thumbnails)
@@ -162,11 +162,11 @@ func (r *Repository) Create(ctx context.Context, avatar domain.Avatar, event dom
 }
 
 func (r *Repository) Get(ctx context.Context, id string) (avatar domain.Avatar, err error) {
-	finish, err := r.breaker.Start(&err)
+	finish, err := r.breaker.Start()
 	if err != nil {
 		return domain.Avatar{}, err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "get_avatar")
 	defer func() { finishDatabaseSpan(span, err) }()
 	return scanAvatar(r.pool.QueryRow(ctx, "SELECT "+avatarColumns+" FROM avatars WHERE id = $1 AND deleted_at IS NULL", id))
@@ -174,11 +174,11 @@ func (r *Repository) Get(ctx context.Context, id string) (avatar domain.Avatar, 
 
 // Current returns the newest non-deleted avatar with a stable UUID tie-breaker.
 func (r *Repository) Current(ctx context.Context, userID string) (avatar domain.Avatar, err error) {
-	finish, err := r.breaker.Start(&err)
+	finish, err := r.breaker.Start()
 	if err != nil {
 		return domain.Avatar{}, err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "current_avatar")
 	defer func() { finishDatabaseSpan(span, err) }()
 	return scanAvatar(r.pool.QueryRow(ctx, "SELECT "+avatarColumns+` FROM avatars
@@ -186,11 +186,11 @@ func (r *Repository) Current(ctx context.Context, userID string) (avatar domain.
 }
 
 func (r *Repository) List(ctx context.Context, userID string) (result []domain.Avatar, err error) {
-	finish, err := r.breaker.Start(&err)
+	finish, err := r.breaker.Start()
 	if err != nil {
 		return nil, err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "list_avatars")
 	defer func() { finishDatabaseSpan(span, err) }()
 	rows, err := r.pool.Query(ctx, "SELECT "+avatarColumns+` FROM avatars
@@ -215,11 +215,11 @@ func (r *Repository) List(ctx context.Context, userID string) (result []domain.A
 
 // SoftDelete serializes with processing so deletion includes every completed file.
 func (r *Repository) SoftDelete(ctx context.Context, id, userID string, event domain.Event) (err error) {
-	finish, err := r.breaker.Start(&err)
+	finish, err := r.breaker.Start()
 	if err != nil {
 		return err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "soft_delete_avatar")
 	defer func() { finishDatabaseSpan(span, err) }()
 	tx, err := r.pool.Begin(ctx)
@@ -270,11 +270,11 @@ func storageKeys(avatar domain.Avatar) []string {
 
 // ProcessEvent commits the inbox marker and result atomically. Use deterministic S3 keys for retries.
 func (r *Repository) ProcessEvent(ctx context.Context, event domain.Event, handler domain.EventHandler) (err error) {
-	finish, err := r.breaker.Start(&err)
+	finish, err := r.breaker.Start()
 	if err != nil {
 		return err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "process_event")
 	defer func() { finishDatabaseSpan(span, err) }()
 	tx, err := r.pool.Begin(ctx)
@@ -327,11 +327,11 @@ func (r *Repository) ProcessEvent(ctx context.Context, event domain.Event, handl
 
 // DispatchPending publishes under the outbox row lock. The inbox handles redelivery.
 func (r *Repository) DispatchPending(ctx context.Context, publish func(context.Context, domain.Event) error) (dispatched bool, err error) {
-	finish, err := r.breaker.Start(&err)
+	finish, err := r.breaker.Start()
 	if err != nil {
 		return false, err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin outbox dispatch: %w", err)
@@ -411,11 +411,11 @@ func finishDatabaseSpan(span trace.Span, err error) {
 
 // ObservabilityStats reads the persistent active object bytes and pending outbox count.
 func (r *Repository) ObservabilityStats(ctx context.Context) (storageBytes int64, queueDepth int64, acquired, idle, total int32, err error) {
-	finish, err := r.breaker.Start(&err)
+	finish, err := r.breaker.Start()
 	if err != nil {
 		return 0, 0, 0, 0, 0, err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	ctx, span := startDatabaseSpan(ctx, "observability_stats")
 	defer func() { finishDatabaseSpan(span, err) }()
 	err = r.pool.QueryRow(ctx, `SELECT

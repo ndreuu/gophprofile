@@ -12,7 +12,10 @@ import (
 	"github.com/sony/gobreaker/v2"
 )
 
-var ErrUnavailable = errors.New("dependency circuit is open")
+var (
+	ErrUnavailable = errors.New("dependency circuit is open")
+	ErrAbandoned   = errors.New("dependency operation was abandoned")
+)
 
 const Cooldown = 10 * time.Second
 
@@ -30,7 +33,9 @@ func newBreaker(name string, cooldown time.Duration, failed func(error) bool) *B
 		MaxRequests: 1,
 		Timeout:     cooldown,
 		ReadyToTrip: func(counts gobreaker.Counts) bool { return counts.ConsecutiveFailures >= 5 },
-		IsExcluded:  func(err error) bool { return errors.Is(err, context.Canceled) },
+		IsExcluded: func(err error) bool {
+			return errors.Is(err, context.Canceled) || errors.Is(err, ErrAbandoned)
+		},
 		IsSuccessful: func(err error) bool {
 			return err == nil || !failed(err)
 		},
@@ -40,16 +45,15 @@ func newBreaker(name string, cooldown time.Duration, failed func(error) bool) *B
 	})}
 }
 
-// Start records the outcome when the returned function runs.
-func (b *Breaker) Start(outcome *error) (finish func(), err error) {
+func (b *Breaker) Start() (func(error), error) {
 	if b == nil {
-		return func() {}, nil
+		return func(error) {}, nil
 	}
 	done, err := b.gate.Allow()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", b.gate.Name(), ErrUnavailable)
 	}
-	return func() { done(*outcome) }, nil
+	return done, nil
 }
 
 func NetworkFailure(err error) bool {

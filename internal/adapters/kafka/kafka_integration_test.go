@@ -19,7 +19,52 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"gophprofile/internal/domain"
+	"gophprofile/internal/resilience"
 )
+
+func TestConsumerDialerKeepsHealthyBrokerReachable(t *testing.T) {
+	cluster, err := kfake.NewCluster(kfake.NumBrokers(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cluster.Close)
+	addresses := cluster.ListenAddrs()
+	if err := cluster.RemoveNode(0); err != nil {
+		t.Fatal(err)
+	}
+	healthy := cluster.ListenAddrs()[0]
+	unavailable := addresses[0]
+	if unavailable == healthy {
+		unavailable = addresses[1]
+	}
+	dial := consumerDialer()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for i := 1; i <= 5; i++ {
+		conn, err := dial(ctx, "tcp", unavailable)
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if err == nil || errors.Is(err, resilience.ErrUnavailable) {
+			t.Fatalf("failed broker attempt %d: want a dial error, got %v", i, err)
+		}
+	}
+	conn, err := dial(ctx, "tcp", unavailable)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if !errors.Is(err, resilience.ErrUnavailable) {
+		t.Fatalf("failed broker circuit: %v", err)
+	}
+	client, err := kgo.NewClient(kgo.SeedBrokers(healthy), kgo.Dialer(dial))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Ping(ctx); err != nil {
+		t.Fatalf("healthy broker was blocked: %v", err)
+	}
+}
 
 type kafkaFixture struct {
 	ctx       context.Context

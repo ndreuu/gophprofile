@@ -57,7 +57,7 @@ func Open(ctx context.Context, cfg config.Config, withConsumer bool, logger *slo
 		if err != nil {
 			return nil, fmt.Errorf("initialize metadata store: %w", err)
 		}
-		if !cfg.SkipStartupMigrations {
+		if cfg.MigrateOnStartup {
 			if err := repo.Migrate(ctx); err != nil {
 				repo.Close()
 				return nil, err

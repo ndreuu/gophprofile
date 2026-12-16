@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -71,11 +72,11 @@ func (p *Publisher) Publish(ctx context.Context, event domain.Event) (err error)
 
 	record := &kgo.Record{Topic: p.topic, Key: []byte(event.AvatarID), Value: data}
 	propagation.TraceContext{}.Inject(ctx, recordCarrier{record})
-	finish, err := p.breaker.Start(&err)
+	finish, err := p.breaker.Start()
 	if err != nil {
 		return err
 	}
-	defer finish()
+	defer func() { finish(err) }()
 	if err := p.client.ProduceSync(ctx, record).FirstErr(); err != nil {
 		return fmt.Errorf("publish Kafka event: %w", err)
 	}
@@ -352,14 +353,24 @@ func kafkaFailure(err error) bool {
 }
 
 func consumerDialer() func(context.Context, string, string) (net.Conn, error) {
-	breaker := resilience.New("kafka-consume", func(error) bool { return true })
+	var mu sync.Mutex
+	breakers := make(map[string]*resilience.Breaker)
 	dialer := net.Dialer{Timeout: 10 * time.Second}
-	return func(ctx context.Context, network, address string) (connection net.Conn, err error) {
-		finish, err := breaker.Start(&err)
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		mu.Lock()
+		breaker := breakers[address]
+		if breaker == nil {
+			breaker = resilience.New("kafka-consume@"+address, func(error) bool { return true })
+			breakers[address] = breaker
+		}
+		mu.Unlock()
+
+		finish, err := breaker.Start()
 		if err != nil {
 			return nil, err
 		}
-		defer finish()
-		return dialer.DialContext(ctx, network, address)
+		conn, err := dialer.DialContext(ctx, network, address)
+		finish(err)
+		return conn, err
 	}
 }

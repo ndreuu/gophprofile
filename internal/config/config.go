@@ -12,33 +12,33 @@ import (
 )
 
 type Config struct {
-	AppMode               string
-	HTTPAddr              string
-	DatabaseURL           string
-	SkipStartupMigrations bool
-	KafkaBrokers          []string
-	KafkaTopic            string
-	KafkaGroupID          string
-	S3Endpoint            string
-	S3AccessKey           string
-	S3SecretKey           string
-	S3Bucket              string
-	S3UseSSL              bool
-	ShutdownTimeout       time.Duration
-	OutboxPollInterval    time.Duration
-	WorkerRetryAttempts   int
-	WorkerRetryBaseDelay  time.Duration
-	WorkerRetryMaxDelay   time.Duration
-	AllowedOrigins        []string
-	RateLimitRequests     int
-	RateLimitWindow       time.Duration
-	MetricsAddr           string
-	ServerMetricsAddr     string
-	OTELServiceName       string
-	OTLPEndpoint          string
-	TraceSampleRatio      float64
-	Environment           string
-	LogLevel              string
+	AppMode              string
+	HTTPAddr             string
+	DatabaseURL          string
+	MigrateOnStartup     bool
+	KafkaBrokers         []string
+	KafkaTopic           string
+	KafkaGroupID         string
+	S3Endpoint           string
+	S3AccessKey          string
+	S3SecretKey          string
+	S3Bucket             string
+	S3UseSSL             bool
+	ShutdownTimeout      time.Duration
+	OutboxPollInterval   time.Duration
+	WorkerRetryAttempts  int
+	WorkerRetryBaseDelay time.Duration
+	WorkerRetryMaxDelay  time.Duration
+	AllowedOrigins       []string
+	RateLimitRequests    int
+	RateLimitWindow      time.Duration
+	MetricsAddr          string
+	ServerMetricsAddr    string
+	OTELServiceName      string
+	OTLPEndpoint         string
+	TraceSampleRatio     float64
+	Environment          string
+	LogLevel             string
 }
 
 func Load() (Config, error) {
@@ -129,11 +129,10 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("KAFKA_TOPIC and KAFKA_GROUP_ID must not be empty")
 	}
 	var err error
-	migrateOnStartup, err := boolEnv("DB_MIGRATE_ON_STARTUP", true)
+	cfg.MigrateOnStartup, err = boolEnv("DB_MIGRATE_ON_STARTUP", true)
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.SkipStartupMigrations = !migrateOnStartup
 	cfg.AllowedOrigins, err = originEnv("CORS_ALLOWED_ORIGINS")
 	if err != nil {
 		return Config{}, err

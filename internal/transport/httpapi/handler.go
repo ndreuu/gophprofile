@@ -98,6 +98,9 @@ func (h *handler) recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if err := recover(); err != nil {
+				if err == http.ErrAbortHandler {
+					panic(err)
+				}
 				h.logger.ErrorContext(r.Context(), "HTTP handler panic", "request_id", middleware.GetReqID(r.Context()), "panic", err)
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
 			}
@@ -244,6 +247,7 @@ func (h *handler) serveContent(w http.ResponseWriter, r *http.Request, id string
 	}
 	if _, err := io.Copy(w, buffered); err != nil {
 		h.logger.WarnContext(r.Context(), "stream avatar", "avatar_id", id, "error", err)
+		panic(http.ErrAbortHandler)
 	}
 }
 
