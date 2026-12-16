@@ -24,6 +24,12 @@ jobs:
       - run: go build ./cmd/...
       - run: cp .env.example .env
       - run: docker compose config -q
+      - name: Configure Docker Hub mirror
+        run: |
+          docker_config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          jq '."registry-mirrors" |= (["https://mirror.gcr.io"] + (. // []))' <<< "$docker_config" \
+            | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
       - run: make observability-check
       - run: docker compose up --build -d --wait --wait-timeout 300
       - run: go test -race -tags=integration ./internal/adapters/postgres ./internal/adapters/s3

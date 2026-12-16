@@ -24,10 +24,27 @@ jobs:
           helm template gophprofile "$chart" -n gophprofile -f "$chart/values-production.yaml" \
             --set app.kafkaBrokers=kafka.example.com:9092,app.s3Endpoint=s3.example.com:443 > /tmp/gophprofile-production.yaml
           grep -q 'pre-install,pre-upgrade' /tmp/gophprofile-production.yaml
+      - name: Configure Docker Hub mirror
+        run: |
+          docker_config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          jq '."registry-mirrors" |= (["https://mirror.gcr.io"] + (. // []))' <<< "$docker_config" \
+            | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
       - uses: helm/kind-action@v1
         with:
           cluster_name: gophprofile
           version: v0.31.0
+      - name: Configure the Docker Hub mirror inside kind
+        run: |
+          registry_dir=/etc/containerd/certs.d/docker.io
+          for node in $(kind get nodes --name gophprofile); do
+            docker exec "$node" mkdir -p "$registry_dir"
+            docker exec -i "$node" cp /dev/stdin "$registry_dir/hosts.toml" <<'EOF'
+          server = "https://registry-1.docker.io"
+          [host."https://mirror.gcr.io"]
+            capabilities = ["pull", "resolve"]
+          EOF
+          done
       - name: Build and load application images
         run: |
           docker build -t gophprofile:local .
