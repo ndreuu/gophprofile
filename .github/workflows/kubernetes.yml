@@ -61,8 +61,17 @@ jobs:
             -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
           helm show crds prometheus-community/kube-prometheus-stack --version 94.2.2 \
             | kubectl apply --server-side -f -
-          kubectl wait --for=jsonpath='{.status.conditions[?(@.type=="Established")].status}'=True \
-            crd/servicemonitors.monitoring.coreos.com crd/prometheusrules.monitoring.coreos.com --timeout=90s
+          crds=(servicemonitors.monitoring.coreos.com prometheusrules.monitoring.coreos.com)
+          for attempt in {1..30}; do
+            if kubectl get crd "${crds[@]}" -o json \
+              | jq -e '(.items | length == 2) and all(.items[]; any(.status.conditions[]?; .type == "Established" and .status == "True"))' \
+              >/dev/null; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Prometheus ServiceMonitor and PrometheusRule CRDs did not become established' >&2
+          exit 1
       - name: Deploy GophProfile
         run: |
           kubectl create namespace gophprofile

@@ -30,8 +30,17 @@ jobs:
           jq '."registry-mirrors" |= (["https://mirror.gcr.io"] + (. // []))' <<< "$docker_config" \
             | sudo tee /etc/docker/daemon.json >/dev/null
           sudo systemctl restart docker
+      - name: Pull Compose images
+        run: |
+          for delay in 10 20 40 60; do
+            if docker compose --parallel 1 pull --ignore-buildable; then
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          docker compose --parallel 1 pull --ignore-buildable
       - run: make observability-check
-      - run: docker compose up --build -d --wait --wait-timeout 300
+      - run: docker compose up --pull never --build -d --wait --wait-timeout 300
       - run: go test -race -tags=integration ./internal/adapters/postgres ./internal/adapters/s3
         env:
           POSTGRES_INTEGRATION_URL: postgres://gophprofile:gophprofile_dev@localhost:5432/gophprofile?sslmode=disable
