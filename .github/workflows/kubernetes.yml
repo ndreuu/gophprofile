@@ -1,0 +1,217 @@
+name: Kubernetes
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  helm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.2.0
+      - name: Validate release profiles
+        run: |
+          chart=deploy/helm/gophprofile
+          helm lint --strict "$chart" -f "$chart/values-local.yaml"
+          helm lint --strict "$chart" -f "$chart/values-production.yaml" \
+            --set app.kafkaBrokers=kafka.example.com:9092,app.s3Endpoint=s3.example.com:443
+          helm template gophprofile "$chart" -n gophprofile -f "$chart/values-production.yaml" \
+            --set app.kafkaBrokers=kafka.example.com:9092,app.s3Endpoint=s3.example.com:443 > /tmp/gophprofile-production.yaml
+          grep -q 'pre-install,pre-upgrade' /tmp/gophprofile-production.yaml
+      - name: Configure Docker Hub mirror
+        run: |
+          docker_config=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          jq '."registry-mirrors" |= (["https://mirror.gcr.io"] + (. // []))' <<< "$docker_config" \
+            | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: gophprofile
+          version: v0.31.0
+      - name: Configure the Docker Hub mirror inside kind
+        run: |
+          registry_dir=/etc/containerd/certs.d/docker.io
+          for node in $(kind get nodes --name gophprofile); do
+            docker exec "$node" mkdir -p "$registry_dir"
+            docker exec -i "$node" cp /dev/stdin "$registry_dir/hosts.toml" <<'EOF'
+          server = "https://registry-1.docker.io"
+          [host."https://mirror.gcr.io"]
+            capabilities = ["pull", "resolve"]
+          EOF
+          done
+      - name: Build and load application images
+        run: |
+          docker build -t gophprofile:local .
+          docker build -f docker/minio.Dockerfile -t gophprofile-minio:local .
+          kind load docker-image --name gophprofile gophprofile:local gophprofile-minio:local
+      - name: Install cluster components
+        run: |
+          helm repo add traefik https://traefik.github.io/charts
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm upgrade --install traefik traefik/traefik -n traefik --create-namespace \
+            --version 42.4.3 --set service.spec.type=ClusterIP --wait --timeout 5m
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1/components.yaml
+          kubectl -n kube-system patch deployment metrics-server --type=json \
+            -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          helm show crds prometheus-community/kube-prometheus-stack --version 94.2.2 \
+            | kubectl apply --server-side -f -
+          crds=(servicemonitors.monitoring.coreos.com prometheusrules.monitoring.coreos.com)
+          for attempt in {1..30}; do
+            if kubectl get crd "${crds[@]}" -o json \
+              | jq -e '(.items | length == 2) and all(.items[]; any(.status.conditions[]?; .type == "Established" and .status == "True"))' \
+              >/dev/null; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Prometheus ServiceMonitor and PrometheusRule CRDs did not become established' >&2
+          exit 1
+      - name: Deploy GophProfile
+        run: |
+          kubectl create namespace gophprofile
+          kubectl label namespace gophprofile pod-security.kubernetes.io/enforce=restricted
+          postgres_password=$(openssl rand -hex 24)
+          s3_password=$(openssl rand -hex 24)
+          kubectl -n gophprofile create secret generic gophprofile-credentials \
+            --from-literal=POSTGRES_PASSWORD="$postgres_password" \
+            --from-literal=DATABASE_URL="postgres://gophprofile:$postgres_password@gophprofile-postgres:5432/gophprofile?sslmode=disable" \
+            --from-literal=S3_ACCESS_KEY=gophprofile \
+            --from-literal=S3_SECRET_KEY="$s3_password"
+          helm upgrade --install gophprofile deploy/helm/gophprofile -n gophprofile \
+            -f deploy/helm/gophprofile/values-local.yaml --set monitoring.enabled=true,app.rateLimitRequests=10000 \
+            --set-string monitoring.labels.release=monitor,monitoring.interval=10s --wait --timeout 8m
+          helm get hooks gophprofile -n gophprofile | grep 'post-install,post-upgrade'
+          helm upgrade gophprofile deploy/helm/gophprofile -n gophprofile --reuse-values --wait --timeout 4m
+      - name: Start Prometheus after registering the ServiceMonitor
+        run: |
+          helm upgrade --install monitor prometheus-community/kube-prometheus-stack -n monitoring --create-namespace \
+            --version 94.2.2 --set grafana.sidecar.dashboards.searchNamespace=ALL \
+            --set nodeExporter.enabled=false \
+            --set prometheus.prometheusSpec.serviceDiscoveryRole=EndpointSlice \
+            --skip-crds --wait --timeout 8m
+      - name: Verify ingress, autoscaling, observability and network isolation
+        shell: bash
+        run: |
+          prometheus_name=$(kubectl -n monitoring get prometheus -l app.kubernetes.io/instance=monitor -o jsonpath='{.items[0].metadata.name}')
+          prometheus_pod="prometheus-$prometheus_name-0"
+          kubectl -n monitoring wait --for=create "pod/$prometheus_pod" --timeout=150s
+          kubectl -n monitoring wait --for=condition=Ready "pod/$prometheus_pod" --timeout=150s
+          kubectl -n traefik port-forward svc/traefik 18080:80 > /tmp/gophprofile-ingress.log 2>&1 &
+          ingress_pid=$!
+          kubectl -n monitoring port-forward "pod/$prometheus_pod" 19090:9090 > /tmp/gophprofile-prometheus.log 2>&1 &
+          prometheus_pid=$!
+          kubectl -n monitoring port-forward svc/monitor-grafana 13000:80 > /tmp/gophprofile-grafana.log 2>&1 &
+          grafana_pid=$!
+          trap 'kill "$ingress_pid" "$prometheus_pid" "$grafana_pid" 2>/dev/null || true' EXIT
+
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 2 \
+            -H 'Host: gophprofile.localhost' http://127.0.0.1:18080/livez
+          python3 scripts/smoke.py --url http://127.0.0.1:18080 --host gophprofile.localhost
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: gophprofile.localhost' http://127.0.0.1:18080/metrics)" = 404
+
+          kubectl -n gophprofile wait --for=condition=ScalingActive hpa/gophprofile-server --timeout=150s
+          kubectl -n gophprofile get hpa gophprofile-server
+          kubectl -n gophprofile get servicemonitor gophprofile
+          healthy=0
+          for attempt in {1..25}; do
+            if ! kill -0 "$prometheus_pid" 2>/dev/null; then
+              cat /tmp/gophprofile-prometheus.log
+              exit 1
+            fi
+            if curl -fsS http://127.0.0.1:19090/api/v1/targets?state=active > /tmp/gophprofile-targets.json; then
+              healthy=$(jq '[.data.activeTargets[] | select(.labels.namespace == "gophprofile" and .labels.service == "gophprofile-metrics" and .health == "up")] | length' /tmp/gophprofile-targets.json)
+              if [ "$healthy" -ge 3 ]; then
+                echo "Prometheus is scraping $healthy GophProfile pods"
+                break
+              fi
+            fi
+            sleep 4
+          done
+          if [ "$healthy" -lt 3 ]; then
+            jq '.data.activeTargets | map({scrapePool, labels, health, lastError})' /tmp/gophprofile-targets.json || true
+            kubectl -n gophprofile get endpointslices -l kubernetes.io/service-name=gophprofile-metrics
+            kubectl -n monitoring logs -l app=kube-prometheus-stack-operator --tail=50 || true
+            exit 1
+          fi
+
+          cluster_monitored=false
+          for attempt in {1..20}; do
+            if curl -fsS http://127.0.0.1:19090/api/v1/rules \
+              | jq -e 'any(.data.groups[].rules[]; .name == "GophProfileTargetDown")' >/dev/null \
+              && curl -fsSG http://127.0.0.1:19090/api/v1/query \
+                --data-urlencode 'query=sum(kube_node_status_condition{condition="Ready",status="true"} == 1)' \
+              | jq -e '.data.result[0].value[1] | tonumber > 0' >/dev/null; then
+              cluster_monitored=true
+              break
+            fi
+            sleep 3
+          done
+          test "$cluster_monitored" = true
+          echo "Prometheus loaded alerts and is collecting the cluster node metrics"
+          dashboard_uid=$(kubectl -n gophprofile get configmap gophprofile-dashboard -o json | jq -r '.data["gophprofile-kubernetes.json"] | fromjson.uid')
+          grafana_user=$(kubectl -n monitoring get secret monitor-grafana -o jsonpath='{.data.admin-user}' | base64 --decode)
+          grafana_password=$(kubectl -n monitoring get secret monitor-grafana -o jsonpath='{.data.admin-password}' | base64 --decode)
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 3 -u "$grafana_user:$grafana_password" \
+            "http://127.0.0.1:13000/api/dashboards/uid/$dashboard_uid" | jq -e '.dashboard.panels | length >= 6'
+
+          kube=(kubectl --context kind-gophprofile -n gophprofile)
+          app_pods='app.kubernetes.io/instance=gophprofile,app.kubernetes.io/component in (server,worker)'
+          server_pod=$("${kube[@]}" get pods -l app.kubernetes.io/instance=gophprofile,app.kubernetes.io/component=server -o json \
+            | jq -er '[.items[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True"))][0].metadata.name')
+          pod_state() {
+            "${kube[@]}" get pods -l "$app_pods" -o json \
+              | jq -c '[.items[] | {uid: .metadata.uid, restarts: [.status.containerStatuses[].restartCount]}] | sort_by(.uid)'
+          }
+          before=$(pod_state)
+          (
+            "${kube[@]}" port-forward "pod/$server_pod" 18081:8080 > /tmp/gophprofile-probes.log 2>&1 &
+            pod_pid=$!
+            trap 'kill "$pod_pid" 2>/dev/null || true' EXIT
+            curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18081/health
+            "${kube[@]}" scale statefulset/gophprofile-minio --replicas=0
+            "${kube[@]}" wait --for=delete pod/gophprofile-minio-0 --timeout=90s
+            "${kube[@]}" wait --for=condition=Ready=false pod -l "$app_pods" --timeout=90s
+            sleep 35
+            test "$(pod_state)" = "$before"
+            curl -fsS --max-time 5 http://127.0.0.1:18081/livez
+            test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/health)" = 503
+            "${kube[@]}" get endpointslices -l kubernetes.io/service-name=gophprofile-http -o json \
+              | jq -e 'all(.items[].endpoints[]; .conditions.ready != true)'
+            ingress_status=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+              -H 'Host: gophprofile.localhost' http://127.0.0.1:18080/livez)
+            case "$ingress_status" in
+              404|502|503) echo "Readiness removed all backends from Ingress with no server or worker restarts" ;;
+              *) echo "Unexpected Ingress status during storage outage: $ingress_status"; exit 1 ;;
+            esac
+            "${kube[@]}" scale statefulset/gophprofile-minio --replicas=1
+            "${kube[@]}" wait --for=condition=Ready pod -l "$app_pods" --timeout=150s
+            curl -fsS --retry 15 --retry-all-errors --retry-delay 2 --max-time 5 \
+              -H 'Host: gophprofile.localhost' http://127.0.0.1:18080/health
+            test "$(pod_state)" = "$before"
+            echo "Readiness restored Ingress traffic after MinIO recovered"
+          )
+
+          python3 scripts/kubernetes_scale.py --url http://127.0.0.1:18080 \
+            --host gophprofile.localhost --prometheus http://127.0.0.1:19090
+
+          service_ip=$(kubectl -n gophprofile get svc gophprofile-http -o jsonpath='{.spec.clusterIP}')
+          kubectl -n default run policy-check --image=busybox:1.37.0 --restart=Never -- sleep 60
+          kubectl -n default wait --for=condition=Ready pod/policy-check --timeout=90s
+          kubectl -n default exec policy-check -- sh -ec \
+            'command -v wget >/dev/null; ! wget -q -T 3 -O /dev/null "$1"' check "http://$service_ip:8080/livez"
+          echo "NetworkPolicy blocked an unauthorized pod"
+      - name: Kubernetes diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,pvc,svc -A -o wide || true
+          kubectl -n gophprofile describe hpa gophprofile-server || true
+          kubectl -n gophprofile get events --sort-by=.lastTimestamp || true
+          for resource in deployment/gophprofile-server deployment/gophprofile-worker statefulset/gophprofile-postgres statefulset/gophprofile-kafka statefulset/gophprofile-minio job/gophprofile-migrate; do
+            kubectl -n gophprofile logs "$resource" --tail=80 || true
+          done

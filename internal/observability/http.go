@@ -19,7 +19,7 @@ import (
 func (t *Telemetry) Middleware(next http.Handler) http.Handler {
 	routes, wrapsRouter := next.(chi.Routes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/metrics" || r.URL.Path == "/health" {
+		if r.URL.Path == "/metrics" || r.URL.Path == "/health" || r.URL.Path == "/livez" {
 			next.ServeHTTP(w, r)
 			return
 		}

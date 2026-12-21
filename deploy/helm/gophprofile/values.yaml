@@ -1,0 +1,110 @@
+image:
+  repository: gophprofile
+  tag: local
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+secret:
+  existingName: ""
+  create: false
+  databaseURL: ""
+  s3AccessKey: ""
+  s3SecretKey: ""
+  postgresPassword: ""
+
+app:
+  environment: local
+  kafkaBrokers: ""
+  kafkaTopic: avatar-events
+  kafkaGroupID: avatar-workers
+  s3Endpoint: ""
+  s3UseSSL: false
+  s3Bucket: avatars
+  allowedOrigins: ""
+  rateLimitRequests: 120
+  shutdownTimeout: 45s
+  terminationGracePeriodSeconds: 100
+  otlpEndpoint: ""
+  traceSampleRatio: 1
+  logLevel: info
+
+server:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 96Mi
+    limits:
+      cpu: "1"
+      memory: 384Mi
+  hpa:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    cpu: 70
+    memory: 80
+
+worker:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 150m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+ingress:
+  enabled: false
+  className: traefik
+  host: gophprofile.localhost
+  annotations: {}
+  tlsSecret: ""
+
+monitoring:
+  enabled: false
+  labels: {}
+  interval: 30s
+  grafanaDashboard: true
+  grafanaDatasourceUID: prometheus
+
+networkPolicy:
+  enabled: true
+  ingressPeers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: traefik
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+  metricsPeers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+  dnsPeers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  externalEgress: []
+  externalMigrationEgress: []
+
+infrastructure:
+  enabled: true
+  storageClassName: ""
+  postgres:
+    image: postgres:17.6-alpine
+    storage: 2Gi
+  kafka:
+    image: apache/kafka:4.1.1
+    storage: 2Gi
+    clusterID: MkU3OEVBNTcwNTJENDM2Qk
+  minio:
+    image: gophprofile-minio:local
+    imagePullPolicy: IfNotPresent
+    storage: 2Gi

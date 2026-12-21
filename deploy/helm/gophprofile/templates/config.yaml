@@ -1,0 +1,29 @@
+{{- $name := include "gophprofile.name" . -}}
+{{- $broker := .Values.app.kafkaBrokers -}}
+{{- $s3 := .Values.app.s3Endpoint -}}
+{{- if .Values.infrastructure.enabled -}}
+{{- $broker = default (printf "%s-kafka:9092" $name) $broker -}}
+{{- $s3 = default (printf "%s-minio:9000" $name) $s3 -}}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-config
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+data:
+  APP_MODE: "production"
+  KAFKA_BROKERS: {{ required "app.kafkaBrokers is required with external infrastructure" $broker | quote }}
+  KAFKA_TOPIC: {{ .Values.app.kafkaTopic | quote }}
+  KAFKA_GROUP_ID: {{ .Values.app.kafkaGroupID | quote }}
+  S3_ENDPOINT: {{ required "app.s3Endpoint is required with external infrastructure" $s3 | quote }}
+  S3_BUCKET: {{ .Values.app.s3Bucket | quote }}
+  S3_USE_SSL: {{ .Values.app.s3UseSSL | quote }}
+  CORS_ALLOWED_ORIGINS: {{ .Values.app.allowedOrigins | quote }}
+  RATE_LIMIT_REQUESTS: {{ .Values.app.rateLimitRequests | quote }}
+  DEPLOYMENT_ENVIRONMENT: {{ .Values.app.environment | quote }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.app.otlpEndpoint | quote }}
+  OTEL_TRACES_SAMPLER_ARG: {{ .Values.app.traceSampleRatio | quote }}
+  LOG_LEVEL: {{ .Values.app.logLevel | quote }}
+  SHUTDOWN_TIMEOUT: {{ .Values.app.shutdownTimeout | quote }}
+  DB_MIGRATE_ON_STARTUP: {{ .Values.infrastructure.enabled | quote }}

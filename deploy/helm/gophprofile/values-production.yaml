@@ -1,0 +1,17 @@
+app:
+  environment: production
+  traceSampleRatio: 0.1
+  s3UseSSL: true
+infrastructure:
+  enabled: false
+ingress:
+  enabled: true
+  host: avatars.example.com
+  tlsSecret: gophprofile-tls
+server:
+  hpa:
+    enabled: true
+worker:
+  replicas: 2
+monitoring:
+  enabled: true

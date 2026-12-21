@@ -15,6 +15,7 @@ type Config struct {
 	AppMode              string
 	HTTPAddr             string
 	DatabaseURL          string
+	MigrateOnStartup     bool
 	KafkaBrokers         []string
 	KafkaTopic           string
 	KafkaGroupID         string
@@ -32,6 +33,7 @@ type Config struct {
 	RateLimitRequests    int
 	RateLimitWindow      time.Duration
 	MetricsAddr          string
+	ServerMetricsAddr    string
 	OTELServiceName      string
 	OTLPEndpoint         string
 	TraceSampleRatio     float64
@@ -53,6 +55,7 @@ func Load() (Config, error) {
 		WorkerRetryAttempts: 3,
 		RateLimitRequests:   120,
 		MetricsAddr:         env("METRICS_ADDR", ":9091"),
+		ServerMetricsAddr:   os.Getenv("SERVER_METRICS_ADDR"),
 		OTELServiceName:     os.Getenv("OTEL_SERVICE_NAME"),
 		OTLPEndpoint:        os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		TraceSampleRatio:    1,
@@ -77,6 +80,11 @@ func Load() (Config, error) {
 	}
 	if err := validAddress(cfg.MetricsAddr); err != nil {
 		return Config{}, fmt.Errorf("METRICS_ADDR: %w", err)
+	}
+	if cfg.ServerMetricsAddr != "" {
+		if err := validAddress(cfg.ServerMetricsAddr); err != nil {
+			return Config{}, fmt.Errorf("SERVER_METRICS_ADDR: %w", err)
+		}
 	}
 	if cfg.OTLPEndpoint != "" {
 		endpoint, err := url.Parse(cfg.OTLPEndpoint)
@@ -121,6 +129,10 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("KAFKA_TOPIC and KAFKA_GROUP_ID must not be empty")
 	}
 	var err error
+	cfg.MigrateOnStartup, err = boolEnv("DB_MIGRATE_ON_STARTUP", true)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg.AllowedOrigins, err = originEnv("CORS_ALLOWED_ORIGINS")
 	if err != nil {
 		return Config{}, err

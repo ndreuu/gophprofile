@@ -13,6 +13,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"gophprofile/internal/domain"
+	"gophprofile/internal/resilience"
 )
 
 type fakeTransport func(*http.Request) (*http.Response, error)
@@ -120,6 +121,52 @@ func TestPutGetAndIdempotentDelete(t *testing.T) {
 		if err := store.Delete(context.Background(), "test.png"); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestClosingIncompleteReadsDoesNotAffectCircuit(t *testing.T) {
+	store := testStore(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "8")
+		w.Header().Set("ETag", `"avatar"`)
+		w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, "ab")
+		}
+	})
+	store.breaker = resilience.New("s3-test", storageFailure)
+	get := func() io.ReadCloser {
+		t.Helper()
+		reader, err := store.Get(t.Context(), "a.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reader
+	}
+	breakRead := func() {
+		t.Helper()
+		reader := get()
+		_, err := io.ReadAll(reader)
+		_ = reader.Close()
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("expected incomplete read, got %v", err)
+		}
+	}
+	for range 4 {
+		breakRead()
+	}
+	for range 5 {
+		reader := get()
+		var firstByte [1]byte
+		if _, err := io.ReadFull(reader, firstByte[:]); err != nil {
+			t.Fatal(err)
+		}
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	breakRead()
+	if reader, err := store.Get(t.Context(), "a.png"); reader != nil || !errors.Is(err, resilience.ErrUnavailable) {
+		t.Fatalf("circuit did not retain the failures before the early closes: reader=%v err=%v", reader, err)
 	}
 }
 

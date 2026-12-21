@@ -1,0 +1,13 @@
+app:
+  environment: local
+infrastructure:
+  enabled: true
+ingress:
+  enabled: true
+  className: traefik
+  host: gophprofile.localhost
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+server:
+  hpa:
+    enabled: true

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"gophprofile/internal/domain"
+	"gophprofile/internal/resilience"
 )
 
 type fakeService struct {
@@ -166,6 +167,7 @@ func TestErrorMappingDoesNotLeakInternalErrors(t *testing.T) {
 		{"unsupported", domain.ErrUnsupported, 400, "Invalid file format"},
 		{"invalid", domain.ErrInvalid, 400, "Invalid request"},
 		{"processing", domain.ErrProcessing, 409, "Thumbnail is still processing"},
+		{"dependency unavailable", fmt.Errorf("repository: %w", resilience.ErrUnavailable), 503, "Dependency temporarily unavailable"},
 		{"wrapped", fmt.Errorf("repository: %w", domain.ErrNotFound), 404, "Avatar not found"},
 		{"internal", errors.New("password=super-secret at postgres.internal"), 500, "Internal server error"},
 	}
@@ -185,6 +187,9 @@ func TestErrorMappingDoesNotLeakInternalErrors(t *testing.T) {
 			}
 			if tc.err == domain.ErrProcessing && w.Header().Get("Retry-After") != "2" {
 				t.Fatal("missing retry-after")
+			}
+			if tc.code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") != "10" {
+				t.Fatal("missing dependency retry-after")
 			}
 		})
 	}

@@ -11,7 +11,7 @@ import (
 func clearEnvironment(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
-		"APP_MODE", "HTTP_ADDR", "DATABASE_URL", "KAFKA_BROKERS", "KAFKA_TOPIC", "KAFKA_GROUP_ID",
+		"APP_MODE", "HTTP_ADDR", "DATABASE_URL", "DB_MIGRATE_ON_STARTUP", "KAFKA_BROKERS", "KAFKA_TOPIC", "KAFKA_GROUP_ID",
 		"S3_ENDPOINT", "S3_ACCESS_KEY", "S3_SECRET_KEY", "S3_BUCKET", "S3_USE_SSL", "SHUTDOWN_TIMEOUT",
 		"OUTBOX_POLL_INTERVAL", "WORKER_RETRY_ATTEMPTS", "WORKER_RETRY_BASE_DELAY", "WORKER_RETRY_MAX_DELAY",
 		"CORS_ALLOWED_ORIGINS", "RATE_LIMIT_REQUESTS", "RATE_LIMIT_WINDOW",
@@ -28,6 +28,20 @@ func clearEnvironment(t *testing.T) {
 				_ = os.Unsetenv(key)
 			}
 		})
+	}
+}
+
+func TestMigrateOnStartup(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("APP_MODE", "demo")
+	cfg, err := Load()
+	if err != nil || !cfg.MigrateOnStartup {
+		t.Fatalf("expected startup migrations by default, got %v, %v", cfg.MigrateOnStartup, err)
+	}
+	t.Setenv("DB_MIGRATE_ON_STARTUP", "false")
+	cfg, err = Load()
+	if err != nil || cfg.MigrateOnStartup {
+		t.Fatalf("expected disabled startup migrations, got %v, %v", cfg.MigrateOnStartup, err)
 	}
 }
 

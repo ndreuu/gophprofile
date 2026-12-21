@@ -8,9 +8,9 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/serve
 
 FROM alpine:3.24 AS runtime
 RUN apk add --no-cache ca-certificates tzdata \
- && addgroup -S app && adduser -S -G app app
+ && addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
 WORKDIR /app
 COPY --from=builder /out/server /out/worker ./
-USER app:app
+USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]

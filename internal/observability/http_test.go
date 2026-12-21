@@ -91,7 +91,7 @@ func TestMiddlewareBoundsUnknownRoutesAndMethodsWhenWrappingRouter(t *testing.T)
 func TestMiddlewareBypassesMetricsAndHealth(t *testing.T) {
 	telemetry, exporter, logs := testTelemetry(t)
 	handler := telemetry.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	for _, path := range []string{"/health", "/metrics"} {
+	for _, path := range []string{"/health", "/livez", "/metrics"} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
 		if recorder.Code != http.StatusNoContent {

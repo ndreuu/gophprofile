@@ -1,0 +1,48 @@
+{{- if .Values.monitoring.enabled }}
+{{- $name := include "gophprofile.name" . }}
+{{- $selector := printf "namespace=%q,service=%q" .Release.Namespace (printf "%s-metrics" $name) }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ $name }}-http
+      rules:
+        - alert: GophProfileHighHTTPErrorRatio
+          expr: |
+            (
+              sum(rate(gophprofile_http_requests_total{ {{- $selector }},status=~"5.."}[5m]))
+              /
+              sum(rate(gophprofile_http_requests_total{ {{- $selector }}}[5m]))
+            ) > 0.05
+            and sum(increase(gophprofile_http_requests_total{ {{- $selector }}}[5m])) >= 20
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: GophProfile HTTP 5xx ratio exceeds 5%
+        - alert: GophProfileHighHTTPLatency
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(gophprofile_http_request_duration_seconds_bucket{ {{- $selector }}}[5m]))
+            ) > 0.5
+            and sum(increase(gophprofile_http_request_duration_seconds_count{ {{- $selector }}}[5m])) >= 20
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: GophProfile HTTP P95 latency exceeds 500 ms
+        - alert: GophProfileTargetDown
+          expr: up{ {{- $selector }}} == 0 or absent(up{ {{- $selector }}})
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: Prometheus cannot scrape the GophProfile metrics target
+{{- end }}

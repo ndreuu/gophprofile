@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -21,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"gophprofile/internal/domain"
+	"gophprofile/internal/resilience"
 )
 
 type publisherClient interface {
@@ -31,8 +34,9 @@ type publisherClient interface {
 }
 
 type Publisher struct {
-	client publisherClient
-	topic  string
+	breaker *resilience.Breaker
+	client  publisherClient
+	topic   string
 }
 
 func NewPublisher(brokers []string, topic string) (*Publisher, error) {
@@ -43,12 +47,13 @@ func NewPublisher(brokers []string, topic string) (*Publisher, error) {
 		kgo.SeedBrokers(brokers...),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 		kgo.ProducerBatchCompression(kgo.SnappyCompression()),
+		kgo.RecordDeliveryTimeout(10*time.Second),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka producer: %w", err)
 	}
 
-	return &Publisher{client: client, topic: topic}, nil
+	return &Publisher{client: client, topic: topic, breaker: resilience.New("kafka-publish", kafkaFailure)}, nil
 }
 
 func (p *Publisher) Publish(ctx context.Context, event domain.Event) (err error) {
@@ -67,6 +72,11 @@ func (p *Publisher) Publish(ctx context.Context, event domain.Event) (err error)
 
 	record := &kgo.Record{Topic: p.topic, Key: []byte(event.AvatarID), Value: data}
 	propagation.TraceContext{}.Inject(ctx, recordCarrier{record})
+	finish, err := p.breaker.Start()
+	if err != nil {
+		return err
+	}
+	defer func() { finish(err) }()
 	if err := p.client.ProduceSync(ctx, record).FirstErr(); err != nil {
 		return fmt.Errorf("publish Kafka event: %w", err)
 	}
@@ -127,6 +137,8 @@ func NewConsumer(brokers []string, topic, group string, logger *slog.Logger) (*C
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
 		kgo.ConsumeTopics(topic),
+		kgo.Dialer(consumerDialer()),
+		kgo.RecordDeliveryTimeout(10*time.Second),
 		kgo.ConsumerGroup(group),
 		kgo.DisableAutoCommit(),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
@@ -141,8 +153,7 @@ func NewConsumer(brokers []string, topic, group string, logger *slog.Logger) (*C
 
 func (c *Consumer) Close() { c.client.CloseAllowingRebalance() }
 
-// Run handles one record at a time. A failed handler is retried before polling
-// the next record, so a later offset can never acknowledge unfinished work.
+// Run retries a failed handler before polling the next record.
 func (c *Consumer) Run(ctx context.Context, handler func(context.Context, domain.Event) error) error {
 	if handler == nil {
 		return fmt.Errorf("kafka event handler must not be nil")
@@ -333,4 +344,33 @@ func finishMessagingSpan(span trace.Span, err error) {
 		recordMessagingError(span, "Kafka operation failed")
 	}
 	span.End()
+}
+
+func kafkaFailure(err error) bool {
+	var brokerError *kerr.Error
+	return resilience.NetworkFailure(err) || errors.Is(err, kgo.ErrRecordTimeout) ||
+		(errors.As(err, &brokerError) && brokerError.Retriable)
+}
+
+func consumerDialer() func(context.Context, string, string) (net.Conn, error) {
+	var mu sync.Mutex
+	breakers := make(map[string]*resilience.Breaker)
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		mu.Lock()
+		breaker := breakers[address]
+		if breaker == nil {
+			breaker = resilience.New("kafka-consume@"+address, func(error) bool { return true })
+			breakers[address] = breaker
+		}
+		mu.Unlock()
+
+		finish, err := breaker.Start()
+		if err != nil {
+			return nil, err
+		}
+		conn, err := dialer.DialContext(ctx, network, address)
+		finish(err)
+		return conn, err
+	}
 }
